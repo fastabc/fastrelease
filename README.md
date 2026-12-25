@@ -21,7 +21,7 @@ release.
 | `candidate` | Qualify frozen SDK candidates with isolated caches, committed consumer fixtures or explicit build-only targets; optionally consume independently verified external checksum evidence. |
 | `prepare-checksums` | Preview expected canonical VCS checksums and reviewed same-repository go.sum additions for an explicit, unpublished same-commit cohort. No writes or public release proof. |
 | `verify` | Verify public downloads, SumDB, independent Git provenance and consumer checks (supports `--tag` and `--match-go`). |
-| `api-check` | Compare frozen SDK APIs, rejecting breaking changes and patch additions (supports `--base latest` and `--version next-minor\|next-patch`). |
+| `api-check` | Compare frozen SDK APIs concurrently with offline same-repository resolution, rejecting breaking changes and patch additions (supports `--base latest`, `--version next-minor\|next-patch`, `--jobs`, and `--skip-pin-only`). |
 | `ci-evidence` | Check exact SHA, workflow attempts, jobs and steps. |
 | `frontend` | Plan npm packages and verify tarballs and dynamic bundles. |
 | `status` / `tag` / `push` / `publish` | Inspect or preview release actions (`--tag` supported; `status` also supports `--version auto`); never write. |
@@ -40,22 +40,21 @@ Keep each project's native release gates in place.
 
 Download a prebuilt archive and verify `SHA256SUMS` from GitHub Releases
 (`darwin`, `linux`, and `windows` for `amd64` and `arm64`), or install from
-source with Go 1.25.0 or later after the v0.1.4 tag is available:
+source with Go 1.25.0 or later:
 
 ```sh
-GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.1.4
+GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.1.5
 ```
 
-**Pinned CI install (no Go or sudo).** The v0.1.3 source includes `get.sh`
-and the root composite action. In a reviewed v0.1.3 checkout, run this
-**Linux amd64** example using the released v0.1.3 archive digest.
-Use a private directory you control, including its parents, not a shared
-writable directory:
+**Pinned CI install (no Go or sudo).** Use `get.sh` or the root composite
+action with the exact release tag and the independently reviewed platform
+archive SHA-256 from `SHA256SUMS`. Use a private directory you control,
+including its parents, not a shared writable directory:
 
 ```sh
 set -e
-FASTRELEASE=$(sh ./get.sh --version v0.1.3 \
-  --sha256 93bcff7da96ea86989b27a24d23d0e8a5a9d37a4a9256e4e7d491bf5dc3f6e6b \
+FASTRELEASE=$(sh ./get.sh --version v0.1.5 \
+  --sha256 <LINUX_AMD64_ARCHIVE_SHA256> \
   --bin-dir "$HOME/.local/bin")
 "$FASTRELEASE" version
 ```
@@ -66,31 +65,28 @@ a version check and atomically replacing the executable. Its only success output
 is the absolute path. Linux/macOS need `sh`, `curl`, `tar`, and `sha256sum` or
 `shasum`; Windows uses a POSIX shell such as Git Bash and Info-ZIP `unzip`.
 
-For GitHub Actions, use the following example with the previously verified
-v0.1.3 archive. When a newer version is published, select it and replace the digest
-with the independently reviewed digest of that release's Linux amd64 archive.
-Replace the action reference placeholder with the **full reviewed commit SHA
-of the action**. This sets `FASTRELEASE` for later steps and exposes a `path`
-output; it does not change PATH or grant permissions.
+For GitHub Actions, pin the action reference to the **full reviewed commit SHA**
+of the release tag and supply the independently reviewed digest of the runner's
+archive. This sets `FASTRELEASE` for later steps and exposes a `path` output;
+it does not change PATH or grant permissions.
 
 ```yaml
-- uses: fastabc/fastrelease@<FULL_COMMIT_SHA>
+- uses: fastabc/fastrelease@<FULL_COMMIT_SHA> # v0.1.5
   with:
-    version: v0.1.3
-    sha256: 93bcff7da96ea86989b27a24d23d0e8a5a9d37a4a9256e4e7d491bf5dc3f6e6b # Linux amd64
+    version: v0.1.5
+    sha256: <LINUX_AMD64_ARCHIVE_SHA256> # Linux amd64
 - run: '"$FASTRELEASE" version'
 ```
 
-The **v0.1.3 source tag contains the installer and action**; the older
-v0.1.2 source tag does not, although its binary archive remains supported.
 Pin installer source and target archive separately. Do not fetch and execute a
-moving branch or derive the trusted digest from the same download. `go install` is a source-build alternative, not a test
-of the shipped archive. Keep each consumer's release gates unchanged.
+moving branch or derive the trusted digest from the same download. `go install`
+is a source-build alternative, not a test of the shipped archive. Keep each
+consumer's release gates unchanged.
 
-**Platform support:** The v0.1.3 release workflow runs native tests on Linux;
-local native validation is on macOS `arm64`. The installer fixture suite covers
-all six OS/CPU archive mappings. Windows and other release archive targets
-are cross-built, not natively validated by these fixtures.
+**Platform support:** The release workflow runs native tests on Linux; local
+native validation is on macOS `arm64`. The installer fixture suite covers all
+six OS/CPU archive mappings. Windows and other release archive targets are
+cross-built, not natively validated by these fixtures.
 
 ### Build from source
 
@@ -197,6 +193,8 @@ subdirectories remain unsupported.
   --tag client/v1.0.0 --published --network --trust-fixtures
 ./fastrelease api-check --repo "$REPO" --policy-path tools/release-policy.json \
   --base latest --version next-minor --trust-source --tool-network
+./fastrelease api-check --repo "$REPO" --policy-path tools/release-policy.json \
+  --base latest --version next-minor --skip-pin-only --trust-source --tool-network
 ./fastrelease frontend plan --repo "$WEB_REPO" --policy "$FRONTEND_POLICY"
 ./fastrelease status --repo "$REPO" --policy-path tools/release-policy.json --version auto
 ./fastrelease rehearse --apply-local-fixture
@@ -217,15 +215,21 @@ published baseline modules for offline `api-check`). Public verification
 compares proxy downloads with independent Git provenance and accepts `--tag`
 symmetrically with `check`. `--trust-fixtures` trusts the selected source;
 isolated Go caches are not a process sandbox. The pinned `apidiff` utility needs
-Go 1.26 or later; `--tool-network` enables fetching that utility only. Source
-dependencies must be available locally. Use `--base-policy` for a separately
-reviewed historical policy when fixture paths or independent module versions
-differ.
+Go 1.26 or later; `--tool-network` enables fetching that utility only (or pass
+`--apidiff` for a preinstalled pinned binary). Source dependencies must be
+available locally; same-repository dependencies are resolved offline from the
+materialized frozen trees without network access. `api-check` runs modules
+concurrently (`--jobs N`), reports each target's `status` (`checked`,
+`unchanged`, `skipped_pin_only`, `new`), losslessly skips unchanged modules,
+and loads newly added SDK modules without failing on historical baseline
+`go.sum` omissions. Add `--skip-pin-only` for faster local iteration when
+satellites only bumped same-repository pins and all upstream dependencies are
+checked in the same run (reported under scope
+`frozen-public-go-api-native+skip-pin-only`). Use `--base-policy` for a
+separately reviewed historical policy when fixture paths or independent module
+versions differ.
 
-### Candidate evidence and same-commit checksum preparation (v0.1.4)
-
-These commands require v0.1.4; before its release, build the reviewed source
-with `go build -o fastrelease ./cmd/fastrelease`.
+### Candidate evidence and same-commit checksum preparation
 
 A frozen SDK may have a complete production `go.sum` yet an independent
 consumer can select additional public module versions or graph-only

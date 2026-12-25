@@ -108,11 +108,18 @@ func Prefetch(ctx context.Context, repo string, raw []byte, req PrefetchRequest)
 				return out, err
 			}
 		}
-		baseChecked, err := plan.Check(repo, raw, plan.Request{Published: true, Version: baseVer, Targets: targets})
+		baseChecked, err := plan.Check(repo, raw, plan.Request{
+			Published:             true,
+			Version:               baseVer,
+			Targets:               targets,
+			AllowLegacySums:       true,
+			AllowNewTargets:       true,
+			AllowExtraPolicyRoles: true,
+		})
 		if err != nil {
 			return out, err
 		}
-		plans = append(plans, prefetchPlan{report: baseChecked, replaceSameRepo: false})
+		plans = append(plans, prefetchPlan{report: baseChecked, replaceSameRepo: true})
 	}
 
 	rootPrefix, _, _ := module.SplitPathVersion(pol.Module)
@@ -142,9 +149,14 @@ func Prefetch(ctx context.Context, repo string, raw []byte, req PrefetchRequest)
 	prefetched := map[module.Version]bool{}
 	seenMod := map[string]bool{}
 	idx := 0
-	for _, pp := range plans {
+	for planIdx, pp := range plans {
+		isBaseline := planIdx > 0
+		planCommits := map[string]string{}
 		for _, ev := range pp.report.Checked {
-			key := fmt.Sprintf("%s\x00%s\x00%v", ev.Commit, ev.Dir, pp.replaceSameRepo)
+			planCommits[ev.Dir] = ev.Commit
+		}
+		for _, ev := range pp.report.Checked {
+			key := fmt.Sprintf("%s\x00%s\x00%v", ev.Commit, ev.Dir, isBaseline)
 			if seenMod[key] {
 				continue
 			}
@@ -156,7 +168,15 @@ func Prefetch(ctx context.Context, repo string, raw []byte, req PrefetchRequest)
 			var targetMod inventory.Module
 			localDirs := map[string]string{}
 			for _, m := range snap.Modules {
-				localDirs[m.Path] = filepath.Join(root, filepath.FromSlash(m.Dir))
+				modRoot := root
+				if c := planCommits[m.Dir]; c != "" && c != ev.Commit {
+					_, depRoot, err := loadTree(c)
+					if err != nil {
+						return out, err
+					}
+					modRoot = depRoot
+				}
+				localDirs[m.Path] = filepath.Join(modRoot, filepath.FromSlash(m.Dir))
 				if m.Dir == ev.Dir {
 					targetMod = m
 				}
@@ -164,8 +184,40 @@ func Prefetch(ctx context.Context, repo string, raw []byte, req PrefetchRequest)
 			if targetMod.Path == "" {
 				return out, fmt.Errorf("%s: missing module in snapshot %s", ev.Dir, ev.Commit)
 			}
+			if isBaseline {
+				// Skip baseline prefetch only when the module and every same-repo
+				// dependency in its baseline snapshot keep the exact same Go floor
+				// and external requirements as the candidate commit already prefetched.
+				if candSnap, ok := trees[checked.Commit]; ok {
+					candByDir := map[string]inventory.Module{}
+					for _, cm := range candSnap.Modules {
+						candByDir[cm.Dir] = cm
+					}
+					baseByPath := map[string]inventory.Module{}
+					for _, bm := range snap.Modules {
+						baseByPath[bm.Path] = bm
+					}
+					unchangedExt := func(bm inventory.Module) bool {
+						cm, ok := candByDir[bm.Dir]
+						return ok && cm.Path == bm.Path && cm.Go == bm.Go && sameExternalRequires(cm.External, bm.External)
+					}
+					skipBase := unchangedExt(targetMod)
+					if skipBase {
+						for reqPath := range targetMod.Requires {
+							depMod, ok := baseByPath[reqPath]
+							if !ok || (planCommits[depMod.Dir] != "" && planCommits[depMod.Dir] != ev.Commit) || !unchangedExt(depMod) {
+								skipBase = false
+								break
+							}
+						}
+					}
+					if skipBase {
+						continue
+					}
+				}
+			}
 			idx++
-			if err := prefetchModule(ctx, s, tmp, idx, root, targetMod, snap.Files[pol.Fixtures[ev.Dir]], repo, localDirs, pp.replaceSameRepo, sameRepo, prefetched); err != nil {
+			if err := prefetchModule(ctx, s, tmp, idx, root, targetMod, snap.Files[pol.Fixtures[ev.Dir]], repo, localDirs, pp.replaceSameRepo, isBaseline, sameRepo, prefetched); err != nil {
 				return out, fmt.Errorf("%s: %w", ev.Dir, err)
 			}
 		}
@@ -194,7 +246,19 @@ func Prefetch(ctx context.Context, repo string, raw []byte, req PrefetchRequest)
 	}, nil
 }
 
-func prefetchModule(ctx context.Context, s sandbox, tmp string, idx int, root string, m inventory.Module, fixtureOID, repo string, localDirs map[string]string, replaceSameRepo bool, sameRepo func(string) bool, seen map[module.Version]bool) error {
+func sameExternalRequires(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+func prefetchModule(ctx context.Context, s sandbox, tmp string, idx int, root string, m inventory.Module, fixtureOID, repo string, localDirs map[string]string, replaceSameRepo, baselineOnly bool, sameRepo func(string) bool, seen map[module.Version]bool) error {
 	modDir := filepath.Join(root, filepath.FromSlash(m.Dir))
 	rawMod, err := os.ReadFile(filepath.Join(modDir, "go.mod"))
 	if err != nil {
@@ -247,13 +311,13 @@ func prefetchModule(ctx context.Context, s sandbox, tmp string, idx int, root st
 	if _, err := runPrefetchGo(ctx, s, modDir, "mod", "download", "-modfile="+altMod); err != nil {
 		return err
 	}
-	if !replaceSameRepo {
-		// Published baseline for api-check only needs its exact pinned modules downloaded.
+	if baselineOnly {
+		// Published baseline for api-check only needs its exact pinned external modules downloaded.
 		out, err := runPrefetchGo(ctx, s, modDir, "list", "-mod=readonly", "-modfile="+altMod, "-m", "-json", "all")
 		if err != nil {
 			return err
 		}
-		recordExternalModules(out, func(string) bool { return false }, seen)
+		recordExternalModules(out, sameRepo, seen)
 		return nil
 	}
 	if _, err := runPrefetchGo(ctx, s, modDir, "mod", "tidy", "-modfile="+altMod); err != nil {

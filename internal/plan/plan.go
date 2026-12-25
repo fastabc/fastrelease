@@ -59,13 +59,32 @@ func Describe(s inventory.Snapshot, raw []byte, v string) (inventory.Snapshot, e
 	return g.Snapshot, nil
 }
 
+// DescribeBaseline classifies a historical snapshot for API comparison. When
+// allowExtraRoles is true, roles for modules added after the baseline are
+// ignored while any module present in the baseline must still be classified.
+func DescribeBaseline(s inventory.Snapshot, raw []byte, v string, allowExtraRoles bool) (inventory.Snapshot, error) {
+	p, err := parsePolicy(raw)
+	if err != nil {
+		return inventory.Snapshot{}, err
+	}
+	g, err := newGraphWithOptions(s, p, v, allowExtraRoles)
+	if err != nil {
+		return inventory.Snapshot{}, err
+	}
+	return g.Snapshot, nil
+}
+
 func newGraph(s inventory.Snapshot, p policy, v string) (*graph, error) {
+	return newGraphWithOptions(s, p, v, false)
+}
+
+func newGraphWithOptions(s inventory.Snapshot, p policy, v string, allowExtraRoles bool) (*graph, error) {
 	if v != "" {
 		if err := releaseVersion(v); err != nil {
 			return nil, err
 		}
 	}
-	if len(p.Roles) != len(s.Modules) {
+	if !allowExtraRoles && len(p.Roles) != len(s.Modules) {
 		return nil, errors.New("policy must classify every discovered module exactly once")
 	}
 	s.PolicySHA256 = p.digest
@@ -122,6 +141,11 @@ func newGraph(s inventory.Snapshot, p policy, v string) (*graph, error) {
 		}
 	}
 	for dir, names := range p.FixtureDirectRequires {
+		if allowExtraRoles {
+			if _, ok := g.byDir[dir]; !ok {
+				continue
+			}
+		}
 		closure := g.closure([]string{dir})
 		for _, dep := range names {
 			if !slices.Contains(closure, dep) {

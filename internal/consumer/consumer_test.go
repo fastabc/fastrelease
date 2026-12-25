@@ -346,3 +346,55 @@ func TestMatchGoPrefetchAndSiblingGoModSums(t *testing.T) {
 		t.Fatalf("expected conflicting sibling checksum error, got %v", err)
 	}
 }
+
+func TestPrefetchBaselineLegacySumsAndNewModule(t *testing.T) {
+	dir := t.TempDir()
+	git := func(a ...string) {
+		t.Helper()
+		c := exec.Command("git", append([]string{"-C", dir}, a...)...)
+		c.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@example.test", "GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@example.test")
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", a, err, out)
+		}
+	}
+	bin := filepath.Join(runtime.GOROOT(), "bin", "go")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	git("init", "-q")
+	for name, body := range map[string]string{
+		"go.mod":         "module example.net/prebase\n\ngo 1.25.0\n",
+		"root.go":        "package prebase\n\nconst V = 1\n",
+		"child/go.mod":   "module example.net/prebase/child\n\ngo 1.25.0\n\nrequire example.net/prebase v0.1.0\n",
+		"child/child.go": "package child\n\nimport _ \"example.net/prebase\"\n",
+	} {
+		if err := write(filepath.Join(dir, name), []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("add", ".")
+	git("commit", "-qm", "v0.1.0")
+	git("tag", "v0.1.0")
+	git("tag", "child/v0.1.0")
+
+	for name, body := range map[string]string{
+		"child/go.mod":   "module example.net/prebase/child\n\ngo 1.25.0\n\nrequire example.net/prebase v0.2.0\n",
+		"fresh/go.mod":   "module example.net/prebase/fresh\n\ngo 1.25.0\n",
+		"fresh/fresh.go": "package fresh\n\nconst New = true\n",
+	} {
+		if err := write(filepath.Join(dir, name), []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("add", ".")
+	git("commit", "-qm", "v0.2.0")
+
+	pol := []byte(`{"module":"example.net/prebase","same_commit":true,"roles":{".":"sdk","child":"sdk","fresh":"sdk"},"build_only_targets":[".","child","fresh"]}`)
+	rep, err := Prefetch(context.Background(), dir, pol, PrefetchRequest{Base: "v0.1.0", Network: true, GoBinary: bin})
+	if err != nil {
+		t.Fatalf("prefetch with legacy baseline and new module failed: %v", err)
+	}
+	if rep.BaseVersion != "v0.1.0" || len(rep.Targets) != 3 {
+		t.Fatalf("unexpected prefetch report: %+v", rep)
+	}
+}

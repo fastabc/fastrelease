@@ -63,6 +63,8 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 		fs.StringVar(&basePolicy, "base-policy", "", "optional separately reviewed historical policy")
 		fs.StringVar(&api.Base, "base", "", "explicit published baseline version (or latest)")
 		fs.StringVar(&api.APIDiff, "apidiff", "", "preinstalled pinned apidiff binary (optional)")
+		fs.IntVar(&api.Jobs, "jobs", 0, "concurrent module API checks (0 = auto)")
+		fs.BoolVar(&api.SkipPinOnly, "skip-pin-only", false, "skip satellites with unchanged Go source and external dependencies when same-repo dependencies are checked")
 		fs.BoolVar(&api.TrustSource, "trust-source", false, "authorize loading frozen Go source using apidiff")
 		fs.BoolVar(&api.ToolNetwork, "tool-network", false, "authorize fetching only the pinned public apidiff utility and its dependencies")
 	default:

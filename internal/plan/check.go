@@ -11,6 +11,11 @@ type Request struct {
 	Ref, Version, Tag string
 	Targets           []string
 	Strict, Published bool
+	// Internal baseline-inspection options for api-check and prefetch --base.
+	// Never enabled by the strict/published `fastrelease check` CLI gate.
+	AllowLegacySums       bool
+	AllowNewTargets       bool
+	AllowExtraPolicyRoles bool
 }
 
 type Evidence struct {
@@ -58,12 +63,22 @@ func (r *Request) normalize(p policy) error {
 			return err
 		}
 	}
-	for _, dir := range r.Targets {
-		if p.Roles[dir] == "" {
-			return fmt.Errorf("unknown module target %q", dir)
+	if r.AllowNewTargets && len(r.Targets) > 0 {
+		filtered := make([]string, 0, len(r.Targets))
+		for _, dir := range r.Targets {
+			if role := p.Roles[dir]; role != "" && publishable(role) {
+				filtered = append(filtered, dir)
+			}
 		}
-		if !publishable(p.Roles[dir]) {
-			return fmt.Errorf("%s: %s module cannot be a release target", dir, p.Roles[dir])
+		r.Targets = filtered
+	} else {
+		for _, dir := range r.Targets {
+			if p.Roles[dir] == "" {
+				return fmt.Errorf("unknown module target %q", dir)
+			}
+			if !publishable(p.Roles[dir]) {
+				return fmt.Errorf("%s: %s module cannot be a release target", dir, p.Roles[dir])
+			}
 		}
 	}
 	if r.Published {
@@ -101,7 +116,7 @@ func Check(repo string, raw []byte, r Request) (Report, error) {
 		if err != nil {
 			return nil, err
 		}
-		g, err := newGraph(s, p, r.Version)
+		g, err := newGraphWithOptions(s, p, r.Version, r.AllowExtraPolicyRoles)
 		if err != nil {
 			return nil, err
 		}
@@ -115,10 +130,18 @@ func Check(repo string, raw []byte, r Request) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
-	if len(r.Targets) == 0 {
+	if len(r.Targets) == 0 && !r.AllowNewTargets {
 		r.Targets = root.sdk
+	} else if r.AllowNewTargets {
+		present := make([]string, 0, len(r.Targets))
+		for _, d := range r.Targets {
+			if _, ok := root.byDir[d]; ok {
+				present = append(present, d)
+			}
+		}
+		r.Targets = present
 	}
-	if len(r.Targets) == 0 && (r.Strict || r.Published) {
+	if len(r.Targets) == 0 && (r.Strict || r.Published) && !r.AllowNewTargets {
 		return Report{}, errors.New("no Go release targets in policy")
 	}
 	out := Report{Scope: "local-manifests-only", Mode: "development", Commit: root.Commit, PolicySHA256: p.digest, Version: r.Version, Targets: r.Targets}
@@ -208,7 +231,7 @@ func Check(repo string, raw []byte, r Request) (Report, error) {
 				return err
 			}
 		}
-		if r.Strict || r.Published {
+		if (r.Strict || r.Published) && !r.AllowLegacySums {
 			if err := g.cohortSums(repo, m, upstream); err != nil {
 				if r.Published {
 					return fmt.Errorf("%s: %w", m.Tag, err)

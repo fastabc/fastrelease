@@ -310,7 +310,7 @@ func buildEvidence(ctx context.Context, s sandbox, repo string, checked plan.Rep
 		discovery := s
 		discovery.cache = filepath.Join(tmp, "cache")
 		discovery.prefetchProxy = discoveryProxy
-		if err = prefetchModule(ctx, discovery, tmp, 1, src, f.mod, f.ev.Fixture, repo, localDirs, true, func(p string) bool { return isSameRepo(pol.Module, p) }, map[module.Version]bool{}); err != nil {
+		if err = prefetchModule(ctx, discovery, tmp, 1, src, f.mod, f.ev.Fixture, repo, localDirs, true, false, func(p string) bool { return isSameRepo(pol.Module, p) }, map[module.Version]bool{}); err != nil {
 			return nil, fmt.Errorf("%s evidence discovery: %w", d, err)
 		}
 		mods, err := discoveredMetadata(discovery.cache, pol.Module)

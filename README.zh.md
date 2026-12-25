@@ -20,7 +20,7 @@ FastRelease 是面向多模块 Go 与前端仓库的只读命令行工具。它�
 | `candidate` | 在隔离缓存中验证冻结 SDK 候选，支持已提交的消费者样例、build-only 目标及可选的独立可信外部校验和证据。 |
 | `prepare-checksums` | 只读预览未打标的同提交发布版本的规范 VCS 校验和及同仓 go.sum 新增项，不写入、不证明公开发布。 |
 | `verify` | 独立验证公开 Go 模块、SumDB、直连 Git 来源和消费者检查（支持 `--tag` 与 `--match-go`）。 |
-| `api-check` | 对比冻结 SDK API，拒绝破坏性变更和 patch 新增接口（支持 `--base latest` 与 `--version next-minor\|next-patch`）。 |
+| `api-check` | 并发对比冻结 SDK API 并离线解析同仓依赖，拒绝破坏性变更和 patch 新增接口（支持 `--base latest`、`--version next-minor\|next-patch`、`--jobs` 与 `--skip-pin-only`）。 |
 | `ci-evidence` | 核对指定 SHA、运行尝试、任务及必需步骤。 |
 | `frontend` | 规划 npm 包，验证 tarball 和动态插件资源。 |
 | `status` / `tag` / `push` / `publish` | 只读检查与发布预览（支持 `--tag`；`status` 亦支持 `--version auto`），不执行写入。 |
@@ -38,21 +38,20 @@ FastRelease 是面向多模块 Go 与前端仓库的只读命令行工具。它�
 
 可从 GitHub Releases 下载对应平台的预编译归档并用 `SHA256SUMS` 核验
 （覆盖 `darwin`、`linux`、`windows` 的 `amd64` 与 `arm64`），也可使用
-Go 1.25.0+ 在 v0.1.4 标签发布后从源码安装：
+Go 1.25.0+ 从源码安装：
 
 ```sh
-GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.1.4
+GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.1.5
 ```
 
-**CI 固定版本安装（无需 Go 或 sudo）。** v0.1.3 源码包含 `get.sh` 和根目录
-复合 Action。在已审核的 v0.1.3 工作副本中，**Linux amd64** 可直接执行以下
-使用已验证 v0.1.3 归档摘要的示例命令。安装目录及其父目录应由自己控制，
-不要使用他人可写的共享目录：
+**CI 固定版本安装（无需 Go 或 sudo）。** 通过 `get.sh` 或根目录复合 Action
+安装指定版本，并传入从该版本 `SHA256SUMS` 独立审核得到的平台归档摘要。安装
+目录及其父目录应由自己控制，不要使用他人可写的共享目录：
 
 ```sh
 set -e
-FASTRELEASE=$(sh ./get.sh --version v0.1.3 \
-  --sha256 93bcff7da96ea86989b27a24d23d0e8a5a9d37a4a9256e4e7d491bf5dc3f6e6b \
+FASTRELEASE=$(sh ./get.sh --version v0.1.5 \
+  --sha256 <LINUX_AMD64_ARCHIVE_SHA256> \
   --bin-dir "$HOME/.local/bin")
 "$FASTRELEASE" version
 ```
@@ -62,26 +61,24 @@ FASTRELEASE=$(sh ./get.sh --version v0.1.3 \
 只有绝对路径。Linux/macOS 需要 `sh`、`curl`、`tar` 和 `sha256sum` 或
 `shasum`；Windows 需要 Git Bash 等 POSIX shell 和 Info-ZIP `unzip`。
 
-GitHub Actions 可使用下方已验证 v0.1.3 归档的示例。新版本发布后，将
-二进制版本改为对应版本，并将摘要替换为独立审核后的对应 Linux amd64 归档摘要。
-将 Action 引用的占位符替换为**包含该 Action 的已审核完整提交 SHA**。后续
-步骤通过 `FASTRELEASE` 或 `path` 输出获取路径，不改 PATH、不授予发布权限：
+GitHub Actions 使用以下配置，将 Action 引用固定到**该发布标签对应的已审核
+完整提交 SHA**，并填写对应运行器平台的归档摘要。后续步骤通过 `FASTRELEASE`
+或 `path` 输出获取路径，不改 PATH、不授予发布权限：
 
 ```yaml
-- uses: fastabc/fastrelease@<FULL_COMMIT_SHA>
+- uses: fastabc/fastrelease@<FULL_COMMIT_SHA> # v0.1.5
   with:
-    version: v0.1.3
-    sha256: 93bcff7da96ea86989b27a24d23d0e8a5a9d37a4a9256e4e7d491bf5dc3f6e6b # Linux amd64
+    version: v0.1.5
+    sha256: <LINUX_AMD64_ARCHIVE_SHA256> # Linux amd64
 - run: '"$FASTRELEASE" version'
 ```
 
-**v0.1.3 源码标签包含安装器和 Action**；旧的 v0.1.2 源码标签不包含两者，
-但仍支持安装 v0.1.2 二进制归档。安装器源码和制品摘要分别固定，不执行浮动
-分支上的脚本，也不要从同一次下载中取得并信任摘要。`go install` 是源码安装方式，不能替代对发布归档的验证；
+安装器源码和制品摘要应分别固定，不执行浮动分支上的脚本，也不要从同一次下载
+中取得并信任摘要。`go install` 是源码安装方式，不能替代对发布归档的验证；
 消费者自身的发版门禁照旧。
 
-**平台支持声明：** v0.1.3 发布工作流在 Linux 上运行原生测试，本机原生验证
-使用 macOS `arm64`。安装器离线样例覆盖全部六个系统与架构的归档组合；Windows
+**平台支持声明：** 发布工作流在 Linux 上运行原生测试，本机原生验证使用
+macOS `arm64`。安装器离线样例覆盖全部六个系统与架构的归档组合；Windows
 及其他平台归档为交叉编译产物，这些样例测试不能替代原生平台验收。
 
 ### 从源码构建
@@ -185,6 +182,8 @@ go build -mod=readonly -o ./fastrelease ./cmd/fastrelease
   --tag client/v1.0.0 --published --network --trust-fixtures
 ./fastrelease api-check --repo "$REPO" --policy-path tools/release-policy.json \
   --base latest --version next-minor --trust-source --tool-network
+./fastrelease api-check --repo "$REPO" --policy-path tools/release-policy.json \
+  --base latest --version next-minor --skip-pin-only --trust-source --tool-network
 ./fastrelease frontend plan --repo "$WEB_REPO" --policy "$FRONTEND_POLICY"
 ./fastrelease status --repo "$REPO" --policy-path tools/release-policy.json --version auto
 ./fastrelease rehearse --apply-local-fixture
@@ -202,13 +201,16 @@ go build -mod=readonly -o ./fastrelease ./cmd/fastrelease
 已发布模块供离线 `api-check` 使用）。公开验证同时比较代理下载与独立 Git
 来源，并与 `check` 对称支持 `--tag`。`--trust-fixtures` 表示信任所选源
 码；隔离 Go 缓存并非执行沙箱。API 工具需要至少 Go 1.26，`--tool-network`
-只允许获取固定版本的 `apidiff`；被检查源码依赖走本地缓存。历史策略变化时
-可用 `--base-policy` 指定已审核的独立基准策略。
+只允许获取固定版本的 `apidiff`（亦可用 `--apidiff` 指定预装二进制）；被检查
+源码外部依赖走本地缓存，同仓依赖则从冻结源码树离线解析。`api-check` 默认并发
+执行（可用 `--jobs N` 调整），在结果中标记 `status`（`checked`、`unchanged`、
+`skipped_pin_only`、`new`），自动无损跳过相对基线零改动的模块，并兼容历史
+基线 `go.sum` 及新版本新增的 SDK 模块。本地快速迭代时可加 `--skip-pin-only`
+跳过仅升级同仓依赖版本号的子模块（前提是其上游依赖已在同次运行中受检，报告
+`scope` 显式标为 `frozen-public-go-api-native+skip-pin-only`）。历史策略变化
+时可用 `--base-policy` 指定已审核的独立基准策略。
 
-### 候选证据与同提交校验和准备（v0.1.4）
-
-以下命令要求 v0.1.4；发布前可在已审核的源码上执行
-`go build -o fastrelease ./cmd/fastrelease`。
+### 候选证据与同提交校验和准备
 
 SDK 的生产 `go.sum` 已完整时，独立消费者因 MVS 仍可能需要额外的公开模块
 版本或仅 `/go.mod` 的依赖图记录。不要为了演练通过而污染生产校验和。

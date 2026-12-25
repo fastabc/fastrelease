@@ -18,7 +18,7 @@ import (
 	"github.com/fastabc/fastrelease/internal/prospective"
 )
 
-const releaseVersion = "v0.1.4"
+const releaseVersion = "v0.1.5"
 
 const usage = "fastrelease " + releaseVersion + ` (inspection and qualification; publication preview only)
   fastrelease version
@@ -31,7 +31,7 @@ const usage = "fastrelease " + releaseVersion + ` (inspection and qualification;
   fastrelease prefetch --policy FILE --network [--target DIR|all|--match-go] [--base VERSION|latest] [--version VERSION|auto --evidence-out FILE]
   fastrelease candidate --policy FILE --version VERSION|auto [--target DIR|all|--match-go] --trust-fixtures [--evidence FILE --evidence-sha256 HEX]
   fastrelease verify --policy FILE (--version VERSION [--target DIR|all|--match-go] | --tag NAME) --published --network --trust-fixtures [--evidence FILE --evidence-sha256 HEX]
-  fastrelease api-check --policy FILE --base VERSION|latest --version VERSION|next-minor|next-patch --trust-source
+  fastrelease api-check --policy FILE --base VERSION|latest --version VERSION|next-minor|next-patch --trust-source [--jobs N] [--skip-pin-only]
   fastrelease ci-evidence --policy FILE --evidence FILE
   fastrelease frontend plan|tarball|dynamic --policy FILE
   fastrelease status|tag|push|publish --policy FILE (--version VERSION | --tag NAME)

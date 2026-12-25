@@ -1,5 +1,24 @@
 # Changelog
 
+## [v0.1.5] - 2026-12-25
+
+### Added
+
+- Offline same-repository dependency resolution for `api-check` and `prefetch --base`: materialized baseline and candidate snapshots wire local `replace` directives for transitive same-repository dependencies without modifying source manifests or contacting external proxies.
+- Concurrent module API checking (`--jobs N`, auto-bounded by default) and per-module result `status` reporting (`checked`, `unchanged`, `skipped_pin_only`, `new`).
+- Lossless skipping of modules whose Go/assembly sources, manifests, and transitive same-repository closures are byte-for-byte identical to the baseline (`status: "unchanged"`), plus opt-in `--skip-pin-only` mode (reported as `scope: "frozen-public-go-api-native+skip-pin-only"`) for satellites whose only manifest change is a same-repository dependency pin bump when all upstream dependencies are checked in the same run.
+- First-release handling (`status: "new"`) for SDK modules added since the baseline while still rejecting removed or path-changed published SDKs.
+
+### Fixed
+
+- Allow `api-check` and `prefetch --base` to inspect historical published tags created before same-commit `go.sum` checksum preparation without relaxing `check --strict` or `check --published`.
+- Skip redundant baseline external prefetching when a module and its same-repository baseline dependencies retain the exact same Go floor and external requirements already prefetched for the candidate commit.
+- Preserve the first root-cause worker error during concurrent `api-check` execution and propagate upstream incompatibility to any `skipped_pin_only` dependent in the JSON report.
+
+### Scope and limitations
+
+- Strict manifest checks, offline candidate qualification, and public verification remain unchanged. `--skip-pin-only` is opt-in and explicitly marked in report scope; use default lossless `api-check` for full transitive API diffs.
+
 ## [v0.1.4] - 2026-12-25
 
 ### Added
