@@ -39,10 +39,10 @@ FastRelease 是面向多模块 Go 与前端仓库的只读命令行工具。它�
 Go 1.25.0+ 从源码安装：
 
 ```sh
-GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.1.0
+GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.1.1
 ```
 
-**平台支持声明：** `v0.1.0` 仅在 Linux（CI）与 macOS `arm64`（本机）完成了原
+**平台支持声明：** `v0.1.1` 仅在 Linux（CI）与 macOS `arm64`（本机）完成了原
 生测试验证；Windows 及其他平台的发布归档为交叉编译产物，原生平台验证将在
 后续版本补齐。
 

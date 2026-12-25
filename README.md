@@ -41,10 +41,10 @@ Download a prebuilt archive and verify `SHA256SUMS` from GitHub Releases
 source with Go 1.25.0 or later:
 
 ```sh
-GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.1.0
+GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.1.1
 ```
 
-**Platform support:** `v0.1.0` runs native test suites on Linux (CI) and macOS
+**Platform support:** `v0.1.1` runs native test suites on Linux (CI) and macOS
 `arm64` (local). Windows and other release archive platforms are cross-built;
 native validation on additional platforms is planned for subsequent releases.
 

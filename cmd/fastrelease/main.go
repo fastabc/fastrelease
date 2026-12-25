@@ -14,9 +14,9 @@ import (
 	"github.com/fastabc/fastrelease/internal/plan"
 )
 
-const releaseVersion = "v0.1.0"
+const releaseVersion = "v0.1.1"
 
-const usage = `fastrelease v0.1.0 (inspection and qualification; publication preview only)
+const usage = `fastrelease v0.1.1 (inspection and qualification; publication preview only)
   fastrelease version
   fastrelease modules [--policy FILE] [--version vX.Y.Z] [--role sdk|cli|app|example|benchmark|test] [--format json|dirs]
   fastrelease plan --policy FILE --version vX.Y.Z [--target DIR ...]

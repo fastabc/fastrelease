@@ -1,6 +1,18 @@
 # Changelog
 
-## [v0.1.0] - 2026-12-25
+## [v0.1.1] - 2026-12-25
+
+### Changed
+
+- Avoid duplicate Go cache restoration in `.github/workflows/release.yml` (`cache: false` on the second `setup-go` step in `validate` and on `publish`).
+- Retract `v0.1.0` in `go.mod` so Go module consumers resolve `v0.1.1` cleanly without conflicting with the immutable `v0.1.0` proxy/SumDB entry.
+
+### Scope and limitations
+
+- Actual Git tag creation, push, publication and remote workflow mutations (`--apply` for real releases) remain outside `v0.1.1`; projects keep their own release authority and native gates.
+- Native test verification in `v0.1.1` covers Linux (CI) and macOS `arm64` (local); Windows and other release archive targets are cross-built and scheduled for native validation in subsequent releases.
+
+## [v0.1.0] - 2026-12-25 (retracted)
 
 ### Added
 
