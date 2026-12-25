@@ -1,0 +1,30 @@
+name: Set up FastRelease
+description: Install an exact FastRelease archive verified against a caller-pinned SHA-256.
+inputs:
+  version:
+    description: Exact FastRelease release tag (no latest or branch).
+    required: true
+  sha256:
+    description: Reviewed SHA-256 of the archive for this runner's OS and CPU.
+    required: true
+outputs:
+  path:
+    description: Absolute path of the installed FastRelease executable.
+    value: ${{ steps.install.outputs.path }}
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_SHA256: ${{ inputs.sha256 }}
+      run: |
+        set -euo pipefail
+        dest="$RUNNER_TEMP"
+        if [[ "${RUNNER_OS:-}" == Windows ]]; then dest="$(cygpath -u "$dest")"; fi
+        bin="$(sh "$GITHUB_ACTION_PATH/get.sh" --version "$INPUT_VERSION" --sha256 "$INPUT_SHA256" --bin-dir "$dest/fastrelease-bin")"
+        if [[ "${RUNNER_OS:-}" == Windows ]]; then bin="$(cygpath -m "$bin")"; fi
+        [[ -n "$bin" && "$bin" != *$'\n'* && "$bin" != *$'\r'* && -f "$bin" ]]
+        printf 'FASTRELEASE=%s\n' "$bin" >> "$GITHUB_ENV"
+        printf 'path=%s\n' "$bin" >> "$GITHUB_OUTPUT"

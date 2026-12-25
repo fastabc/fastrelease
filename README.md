@@ -45,6 +45,42 @@ source with Go 1.25.0 or later:
 GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.1.2
 ```
 
+**Pinned CI install (no Go or sudo).** In a reviewed checkout that contains
+`get.sh`, run this on **Linux amd64**. Use a private directory you control,
+including its parents, not a shared writable directory:
+
+```sh
+set -e
+FASTRELEASE=$(sh ./get.sh --version v0.1.2 \
+  --sha256 3bd6556b47bc4ce3c3768fa4365c1fd74d2b33b2cc6953b871e157ba3977a129 \
+  --bin-dir "$HOME/.local/bin")
+"$FASTRELEASE" version
+```
+
+Keep the reviewed **archive digest for the runner's OS/CPU** in the consumer repo.
+The installer checks both the published manifest and archive bytes before running
+a version check and atomically replacing the executable. Its only success output
+is the absolute path. Linux/macOS need `sh`, `curl`, `tar`, and `sha256sum` or
+`shasum`; Windows uses a POSIX shell such as Git Bash and Info-ZIP `unzip`.
+
+For GitHub Actions, once the installer is published, replace the placeholder with
+the **full reviewed commit SHA of the action**. This sets `FASTRELEASE` for later
+steps and exposes a `path` output; it does not change PATH or grant permissions.
+
+```yaml
+- uses: fastabc/fastrelease@<FULL_COMMIT_SHA>
+  with:
+    version: v0.1.2
+    sha256: 3bd6556b47bc4ce3c3768fa4365c1fd74d2b33b2cc6953b871e157ba3977a129 # Linux amd64
+- run: '"$FASTRELEASE" version'
+```
+
+The existing **v0.1.2 archive** is supported; the **v0.1.2 source tag does not
+contain this installer or action**. Pin installer source and target archive
+separately. Do not fetch and execute a moving branch or derive the trusted digest
+from the same download. `go install` is a source-build alternative, not a test
+of the shipped archive. Keep each consumer's release gates unchanged.
+
 **Platform support:** `v0.1.2` runs native test suites on Linux (CI) and macOS
 `arm64` (local). Windows and other release archive platforms are cross-built;
 native validation on additional platforms is planned for subsequent releases.

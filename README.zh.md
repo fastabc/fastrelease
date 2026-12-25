@@ -43,6 +43,40 @@ Go 1.25.0+ 从源码安装：
 GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.1.2
 ```
 
+**CI 固定版本安装（无需 Go 或 sudo）。** 在包含 `get.sh` 的已审核工作副本中，
+**Linux amd64** 可直接执行以下命令。安装目录及其父目录应由自己控制，
+不要使用他人可写的共享目录：
+
+```sh
+set -e
+FASTRELEASE=$(sh ./get.sh --version v0.1.2 \
+  --sha256 3bd6556b47bc4ce3c3768fa4365c1fd74d2b33b2cc6953b871e157ba3977a129 \
+  --bin-dir "$HOME/.local/bin")
+"$FASTRELEASE" version
+```
+
+将**对应运行器 OS/CPU 的归档 SHA-256** 审核后写入消费者仓库。安装器同时检查
+发布清单及实际归档，运行版本自检成功后才原子替换可执行文件。成功时标准输出
+只有绝对路径。Linux/macOS 需要 `sh`、`curl`、`tar` 和 `sha256sum` 或
+`shasum`；Windows 需要 Git Bash 等 POSIX shell 和 Info-ZIP `unzip`。
+
+GitHub Actions 可在安装器发布后使用以下模板，将占位符替换为**包含该 Action
+的已审核完整提交 SHA**。后续步骤通过 `FASTRELEASE` 或 `path` 输出获取路径，
+不改 PATH、不授予发布权限：
+
+```yaml
+- uses: fastabc/fastrelease@<FULL_COMMIT_SHA>
+  with:
+    version: v0.1.2
+    sha256: 3bd6556b47bc4ce3c3768fa4365c1fd74d2b33b2cc6953b871e157ba3977a129 # Linux amd64
+- run: '"$FASTRELEASE" version'
+```
+
+现有 **v0.1.2 二进制归档**可以安装，但 **v0.1.2 源码标签不包含此脚本和 Action**。
+安装器源码和制品摘要分别固定，不执行浮动分支上的脚本，也不要从同一次下载中
+取得并信任摘要。`go install` 是源码安装方式，不能替代对发布归档的验证；
+消费者自身的发版门禁照旧。
+
 **平台支持声明：** `v0.1.2` 仅在 Linux（CI）与 macOS `arm64`（本机）完成了原
 生测试验证；Windows 及其他平台的发布归档为交叉编译产物，原生平台验证将在
 后续版本补齐。
