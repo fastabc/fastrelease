@@ -1,0 +1,192 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Dry-run archive version (no GitHub Release created)'
+        required: false
+        default: 'v0.0.0-dryrun'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  GOWORK: 'off'
+  GOTOOLCHAIN: local
+
+jobs:
+  validate:
+    name: Test, build and verify release archives
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      commit: ${{ steps.meta.outputs.commit }}
+      version: ${{ steps.meta.outputs.version }}
+      checksums_sha256: ${{ steps.dist.outputs.checksums_sha256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve exact release metadata
+        id: meta
+        env:
+          DRYRUN_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          commit="$(git rev-parse HEAD)"
+          test "$commit" = "$(git rev-parse "${GITHUB_SHA}^{commit}")"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
+            ver="$GITHUB_REF_NAME"
+            if [[ ! "$ver" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "invalid release tag: $ver" >&2
+              exit 1
+            fi
+          else
+            ver="${DRYRUN_VERSION:-v0.0.0-dryrun}"
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.25.0'
+          cache-dependency-path: go.sum
+
+      - name: Verify minimum Go 1.25.0 toolchain
+        run: |
+          set -euo pipefail
+          go mod tidy -diff
+          go mod verify
+          test -z "$(gofmt -l cmd internal scripts)"
+          go vet -mod=readonly ./...
+          go test -mod=readonly -race -count=1 ./...
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.5'
+          cache: false
+
+      - name: Verify current Go 1.27.5 toolchain
+        run: |
+          set -euo pipefail
+          go mod tidy -diff
+          go mod verify
+          go vet -mod=readonly ./...
+          go test -mod=readonly -race -count=1 ./...
+
+      - name: Validate CHANGELOG notes for tag release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          go run ./scripts/release_dist.go notes --version "$VERSION" --changelog CHANGELOG.md > "$RUNNER_TEMP/release-notes.md"
+
+      - name: Build, verify and smoke-test reproducible archives
+        id: dist
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/dist"
+          go run ./scripts/release_dist.go build --version "$VERSION" --out "$out"
+          go run ./scripts/release_dist.go verify --version "$VERSION" --out "$out"
+          (cd "$out" && sha256sum -c SHA256SUMS)
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
+            go run ./scripts/release_dist.go smoke --version "$VERSION" --out "$out" --expect-version "$VERSION"
+          else
+            go run ./scripts/release_dist.go smoke --version "$VERSION" --out "$out"
+          fi
+          sum="$(sha256sum "$out/SHA256SUMS" | awk '{print $1}')"
+          echo "checksums_sha256=$sum" >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: Publish reproducible GitHub Release
+    needs: validate
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.validate.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.5'
+          cache: false
+
+      - name: Rebuild and confirm reproducible checksum match
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          WANT_SHA256: ${{ needs.validate.outputs.checksums_sha256 }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ needs.validate.outputs.commit }}"
+          test "$(git rev-parse "refs/tags/${VERSION}^{commit}")" = "${{ needs.validate.outputs.commit }}"
+          out="$RUNNER_TEMP/dist"
+          go run ./scripts/release_dist.go build --version "$VERSION" --out "$out"
+          go run ./scripts/release_dist.go verify --version "$VERSION" --out "$out"
+          (cd "$out" && sha256sum -c SHA256SUMS)
+          got="$(sha256sum "$out/SHA256SUMS" | awk '{print $1}')"
+          test "$got" = "$WANT_SHA256"
+          go run ./scripts/release_dist.go notes --version "$VERSION" --changelog CHANGELOG.md > "$RUNNER_TEMP/release-notes.md"
+
+      - name: Create or complete GitHub Release without overwriting assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/dist"
+          notes="$RUNNER_TEMP/release-notes.md"
+          pre=()
+          latest=true
+          if [[ "$VERSION" == *-* ]]; then
+            pre+=(--prerelease)
+            latest=false
+          fi
+          if ! gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$VERSION" \
+              --repo "$GITHUB_REPOSITORY" \
+              --verify-tag \
+              --title "$VERSION" \
+              --notes-file "$notes" \
+              --draft \
+              --latest=false \
+              "${pre[@]}"
+          fi
+          existing="$(gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          missing=()
+          for f in "$out"/fastrelease_"$VERSION"_* "$out"/SHA256SUMS; do
+            name="$(basename "$f")"
+            if ! printf '%s\n' "$existing" | grep -Fxq "$name"; then
+              missing+=("$f")
+            fi
+          done
+          if ((${#missing[@]})); then
+            gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" "${missing[@]}"
+          fi
+          is_draft="$(gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')"
+          if [[ "$is_draft" == "true" ]]; then
+            gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false --latest="$latest"
+          fi

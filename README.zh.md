@@ -32,6 +32,22 @@ FastRelease 是面向多模块 Go 与前端仓库的只读命令行工具。它�
 
 ## 快速开始
 
+### 安装方式
+
+可从 GitHub Releases 下载对应平台的预编译归档并用 `SHA256SUMS` 核验
+（覆盖 `darwin`、`linux`、`windows` 的 `amd64` 与 `arm64`），也可使用
+Go 1.25.0+ 从源码安装：
+
+```sh
+GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.1.0
+```
+
+**平台支持声明：** `v0.1.0` 仅在 Linux（CI）与 macOS `arm64`（本机）完成了原
+生测试验证；Windows 及其他平台的发布归档为交叉编译产物，原生平台验证将在
+后续版本补齐。
+
+### 从源码构建
+
 在仓库根目录使用 Git 和 Go 1.25.0+ 构建。唯一的 Go 依赖为
 `golang.org/x/mod`。默认读取当前仓库已提交的 `HEAD`，未提交文件不能补齐
 源码。
@@ -163,4 +179,10 @@ go test -race -mod=readonly -count=1 ./...
 `FASTRELEASE_REQUIRE_REPLAY=1`，可将缺失策略或缺少本地仓库转为直接失败。
 
 [CI 工作流](.github/workflows/ci.yml)覆盖最低 Go 版本和项目日常工具链。
-公开检出不包含本机回放测试。
+[发布工作流](.github/workflows/release.yml)在 `v*` 标签上执行测试、构建可复
+现的多平台归档与 `SHA256SUMS` 并创建 GitHub Release。公开检出不包含本机回
+放测试。
+
+## 许可证
+
+[MIT](LICENSE)

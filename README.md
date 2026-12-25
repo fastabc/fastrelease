@@ -34,6 +34,22 @@ Keep each project's native release gates in place.
 
 ## Getting started
 
+### Installation
+
+Download a prebuilt archive and verify `SHA256SUMS` from GitHub Releases
+(`darwin`, `linux`, and `windows` for `amd64` and `arm64`), or install from
+source with Go 1.25.0 or later:
+
+```sh
+GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.1.0
+```
+
+**Platform support:** `v0.1.0` runs native test suites on Linux (CI) and macOS
+`arm64` (local). Windows and other release archive platforms are cross-built;
+native validation on additional platforms is planned for subsequent releases.
+
+### Build from source
+
 Build from the repository root with Git and Go 1.25.0 or later. The only Go
 dependency is `golang.org/x/mod`. All commands default to the current repository
 and its committed `HEAD`. Uncommitted files never supply source data.
@@ -174,4 +190,11 @@ in `*_local_test.go` are ignored by Git and skip when absent; set
 during local acceptance to turn missing policies or checkouts into failures.
 
 The [CI workflow](.github/workflows/ci.yml) tests the minimum and the current
-project toolchains. Local replays are not part of a public checkout.
+project toolchains. The [release workflow](.github/workflows/release.yml) runs
+tests, builds reproducible multi-platform archives with `SHA256SUMS` and
+publishes GitHub Releases on `v*` tags. Local replays are not part of a public
+checkout.
+
+## License
+
+[MIT](LICENSE)
