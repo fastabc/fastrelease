@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "repository": "example/sdk",
+  "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+  "lanes": [
+    {
+      "id": "push-native-backends-candidate-lint",
+      "run_id": 1000000001,
+      "attempt": 1,
+      "workflow": ".github/workflows/ci.yml",
+      "event": "push",
+      "ref": "refs/heads/master",
+      "jobs": [
+        {
+          "name": "Lint & Contracts",
+          "steps": [
+            "Check contracts and module manifests"
+          ]
+        },
+        {
+          "name": "Native (windows-latest, Go 1.25.0)",
+          "steps": [
+            "Verify root dependency purity and no reverse deps",
+            "Vet and race-test root + all submodules",
+            "Locate MinGW GCC for Windows race detector"
+          ]
+        },
+        {
+          "name": "Multi-Module Release Verification",
+          "steps": [
+            "Verify tooling and frozen independent candidate source"
+          ]
+        },
+        {
+          "name": "Native (windows-latest, Go 1.27.5)",
+          "steps": [
+            "Verify root dependency purity and no reverse deps",
+            "Vet and race-test root + all submodules",
+            "Locate MinGW GCC for Windows race detector"
+          ]
+        },
+        {
+          "name": "Native (macos-latest, Go 1.25.0)",
+          "steps": [
+            "Verify root dependency purity and no reverse deps",
+            "Vet and race-test root + all submodules"
+          ]
+        },
+        {
+          "name": "Native (ubuntu-latest, Go 1.27.5)",
+          "steps": [
+            "Verify root dependency purity and no reverse deps",
+            "Vet and race-test root + all submodules"
+          ]
+        },
+        {
+          "name": "Integration (Redis + Postgres + MySQL)",
+          "steps": [
+            "Require live Redis coordinator conformance suite",
+            "Require live PostgreSQL and MySQL conformance suites"
+          ]
+        },
+        {
+          "name": "Native (macos-latest, Go 1.27.5)",
+          "steps": [
+            "Verify root dependency purity and no reverse deps",
+            "Vet and race-test root + all submodules"
+          ]
+        },
+        {
+          "name": "Native (ubuntu-latest, Go 1.25.0)",
+          "steps": [
+            "Verify root dependency purity and no reverse deps",
+            "Vet and race-test root + all submodules",
+            "Verify native Identity wire contract and OpenAPI"
+          ]
+        }
+      ]
+    }
+  ]
+}

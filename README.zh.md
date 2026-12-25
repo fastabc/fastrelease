@@ -1,0 +1,166 @@
+# FastRelease
+
+[English](README.md) | 中文
+
+**在指定 Git 提交上检查 Go 发版清单和依赖关系。**
+
+FastRelease 是面向多模块 Go 与前端仓库的只读命令行工具。它从本地 Git
+对象读取源码，按显式策略检查 SDK 和 CLI，并在分批或同提交发版时核验每个
+模块的源码提交与依赖完整性。
+
+## 核心能力
+
+| 命令 | 用途 |
+| --- | --- |
+| `modules` | 列出 Go 模块、package.json 和 GitHub Actions 工作流。可按角色筛选 Go 模块，或每行输出一个目录。 |
+| `plan` | 计算标签、依赖层次、按事件触发规则分组的推送批次和前置门禁，列出排除的非发布模块。 |
+| `check` | 检查完整开发依赖图、严格发布目标及其上游（含同仓 `go.sum` 完整性），或按本地标签回放并校验提交祖先关系。 |
+| `doctor` | 诊断 Git、编译与本机 Go 版本、模块最低版本、策略来源与 blob、SSH 签名者文件和可选的 `gh` 命令。 |
+| `candidate` | 在隔离缓存中验证冻结 SDK 候选，支持已提交的消费者样例或显式声明的 build-only 目标。 |
+| `verify` | 独立验证公开 Go 模块、SumDB、直连 Git 来源和消费者检查。 |
+| `api-check` | 对比冻结 SDK API，拒绝破坏性变更和 patch 新增接口。 |
+| `ci-evidence` | 核对指定 SHA、运行尝试、任务及必需步骤。 |
+| `frontend` | 规划 npm 包，验证 tarball 和动态插件资源。 |
+| `status` / `tag` / `push` / `publish` | 只读检查与发布预览，不执行写入。 |
+| `rehearse` | 在自动创建的临时 Git 仓中验证真实签名、推送和恢复。 |
+
+检查结果分层：清单合规不等于消费者、CI、制品或平台验收通过。默认只读；
+执行冻结样例需要显式信任选项，公开网络校验需显式授权。工具不会创建标签、
+推送或发布；正式 `--apply` 尚不支持；`rehearse --apply-local-fixture`
+仅创建并操作自带临时仓，不接受外部仓库或远端参数。各项目保留自身发布权限
+和原生测试。
+
+## 快速开始
+
+在仓库根目录使用 Git 和 Go 1.25.0+ 构建。唯一的 Go 依赖为
+`golang.org/x/mod`。默认读取当前仓库已提交的 `HEAD`，未提交文件不能补齐
+源码。
+
+本仓库不发布任何项目策略。已审核的策略可保留在被 Git 忽略的本机目录（例如
+`examples/projects/`）并通过 `--policy` 传入，也可通过 `--policy-path`
+（可选 `--policy-ref`）直接从目标仓库的冻结提交中读取；两者同时传入时，
+内容必须逐字节一致。
+
+```sh
+export GOWORK=off GOTOOLCHAIN=local
+REPO=../example-sdk
+POLICY=examples/projects/go/example-sdk.json   # 仅本机，不入库
+
+go build -mod=readonly -o ./fastrelease ./cmd/fastrelease
+./fastrelease modules --repo "$REPO" --ref HEAD
+./fastrelease modules --repo "$REPO" --policy "$POLICY" \
+  --version v1.0.0 --role sdk --format dirs
+./fastrelease doctor --repo "$REPO" --policy "$POLICY"
+./fastrelease doctor --repo "$REPO" --policy-path tools/release-policy.json
+```
+
+默认输出 JSON。`requires` 只包含同仓精确匹配的模块依赖，其他依赖版本归入
+`external_requires`。`unresolved` 标记根模块命名空间内找不到清单的引用。
+前端包的 `private` 标记和同仓依赖只描述工作区关系。
+
+### 回放分批发版
+
+```sh
+./fastrelease plan --repo "$REPO" --policy "$POLICY" \
+  --ref refs/tags/v1.0.0 --version v1.0.0
+./fastrelease check --repo "$REPO" --policy "$POLICY"
+./fastrelease check --repo "$REPO" --policy "$POLICY" \
+  --ref refs/tags/v1.0.0 --strict --version v1.0.0 \
+  --target . --target wire
+./fastrelease check --repo "$REPO" --policy "$POLICY" \
+  --ref refs/tags/client/v1.0.0 --tag client/v1.0.0
+./fastrelease check --repo "$REPO" --policy "$POLICY" \
+  --published --version v1.0.0
+```
+
+在分批发版中，上游基础层（例如 `.` 和 `wire`）可以先在较早提交上通过严格
+检查，此时下游模块仍保留本地替换；随后下游模块在后代提交上固定依赖并打标
+签。
+
+- `check` 检查全仓开发依赖，包含测试模块。本地替换只能指向对应 SDK 的准确目录（除非在 `development_external_replaces` 中显式声明）。同仓 `v0.0.0` 必须有对应替换。可发布模块禁止 `toolchain` 和 `exclude` 覆盖。
+- `--strict --version` 额外检查所选目标及全部上游，拒绝本地替换、占位或演练版本、与目标版本不同的同仓依赖，以及缺失或不匹配的同仓 `go.sum` 条目（精确的上游 `/go.mod` 哈希及直接依赖的有效 `h1:` 归档哈希）。默认选择全部可发布目标。
+- `--tag` 从标签名推导严格检查的目标和版本。`--ref` 单独指定被检查的提交。要核对该标签的源码，传入完整的 `refs/tags/...`。
+- `--published --version` 先读本地根标签的清单，再按各自标签检查所选模块及其上游，不能与 `--ref` 或 `--tag` 同时使用；启用 `same_commit` 时先核验所有标签指向同一提交，分阶段模式下核验上下游标签之间的 Git 祖先关系。报告包含提交、`go.mod` SHA-256 和样例 blob ID。公开可下载性和消费者测试仍需单独验证。
+- `doctor --allowed-signers FILE` 只在本次调用检查文件是否可读，默认从 Git 配置读取位置。可读性无法证明签名有效或身份可信。
+
+## 项目策略
+
+通过 `--policy` 传入本地文件、通过 `--policy-path` 指定冻结提交中的策略路
+径，或同时传入两者。报告包含 `policy_sha256`（从 Git 读取时同时包含
+`policy_blob`）。最小策略需声明根模块身份，并为每个模块目录指定角色。
+
+```json
+{
+  "module": "example.org/lib",
+  "roles": {
+    ".": "sdk",
+    "wire": "sdk",
+    "client": "sdk",
+    "cmd/tool": "cli",
+    "internal/integration": "test"
+  },
+  "same_commit": true,
+  "release_order": "sdk-first",
+  "tag_event_patterns": ["cmd/tool/v*"],
+  "partial_fixtures": true,
+  "fixtures": {
+    ".": "tools/testdata/root_test.go"
+  },
+  "build_only_targets": ["wire", "client"]
+}
+```
+
+- `roles` 将每个发现的 Go 模块分类为 `sdk`、`cli`、`app`、`test`、`example` 或 `benchmark`。仅 `sdk` 与 `cli` 生成 Go 模块标签；`app` 仅做清单边界检查。
+- `fixtures` 为 SDK 目录映射已提交的消费者测试文件。开启 `partial_fixtures` 时，无夹具的 SDK 可显式列入 `build_only_targets`，对模块归档内全部公开非 `main` 包执行空导入编译与 `go vet`；报告中 `tests_passed` 为 `0` 且 `scope` 明确标为 `build-only-no-fixture`，不会与真实夹具测试混淆。
+- `root_requires` 限定根模块 `go.mod` 的完整依赖集合（含 `// indirect`），并要求其他模块引用相同依赖时版本一致。`exact_dependencies` 与 `forbid_dependencies` 按目录约束同仓直接和传递依赖。`forbid_requires` 禁止指定 `go.mod` 声明特定模块，包含间接依赖。
+- `versions` 支持独立子模块版本，`release_order` 区分 `dependency`、`sdk-first` 和 `root-last`，`same_commit` 强制所有目标来自同一源码提交。
+- `tag_event_patterns` 声明会触发 GitHub Actions 工作流的标签模式（支持 `*` 和 `**`）。触发工作流的标签每批最多 3 枚；不触发工作流的标签在同一阶段内合并为一次原子推送。省略该字段时保守地按每批最多 3 枚拆分。
+- 未知字段和重复键会导致检查失败。
+
+使用 `v1.2.3` 或 `v1.2.3-rc.1` 等规范版本。模块路径可带 `/v2` 后缀且
+`go.mod` 保留在模块根目录。物理主版本子目录暂不支持。
+
+## 独立消费者与其他产品
+
+```sh
+./fastrelease candidate --repo "$REPO" --policy "$POLICY" \
+  --version v1.0.1 --trust-fixtures
+./fastrelease verify --repo "$REPO" --policy "$POLICY" \
+  --version v1.0.0 --published --network --trust-fixtures
+./fastrelease api-check --repo "$REPO" --policy "$POLICY" \
+  --base v1.0.0 --version v1.0.1 --trust-source --tool-network
+./fastrelease frontend plan --repo "$WEB_REPO" --policy "$FRONTEND_POLICY"
+./fastrelease status --repo "$REPO" --policy "$POLICY" --version v1.0.0
+./fastrelease rehearse --apply-local-fixture
+```
+
+候选源码和模块归档仅使用冻结 Git 对象，合成版本不当作已发布证据；对已固
+定到目标版本的清单，候选校验还会将已提交的同仓 `go.sum` 哈希与实际归档及
+`go.mod` 哈希逐一比对。公开验证同时比较代理下载与独立 Git 来源。
+`--trust-fixtures` 表示信任所选源码；隔离 Go 缓存并非执行沙箱。API 工具需
+要至少 Go 1.26，`--tool-network` 只允许获取固定版本的 `apidiff`；被检查源
+码依赖走本地缓存。历史策略变化时可用 `--base-policy` 指定已审核的独立基准
+策略。
+
+CI 证据可离线核对（参见[样例说明](internal/evidence/testdata/README.md)），
+明确使用 `--github` 时进行只读远端核对。前端 tarball 与动态资源验证需提供
+实际制品和本机审核过的包策略；只有清单或本地构建不能证明 npm 公开发布。
+
+## 开发与验证
+
+```sh
+export GOWORK=off GOTOOLCHAIN=local
+go mod tidy -diff
+go mod verify
+test -z "$(gofmt -l cmd internal)"
+go vet -mod=readonly ./...
+go test -race -mod=readonly -count=1 ./...
+```
+
+公开测试使用隔离的临时 Git 仓库和 `example.org` 合成策略。`examples/projects/`
+下的本机策略与 `*_local_test.go` 中的真实仓回放被 Git 忽略，缺失时自动跳过；
+本机验收时设置 `FASTRELEASE_REQUIRE_LOCAL_POLICIES=1` 与
+`FASTRELEASE_REQUIRE_REPLAY=1`，可将缺失策略或缺少本地仓库转为直接失败。
+
+[CI 工作流](.github/workflows/ci.yml)覆盖最低 Go 版本和项目日常工具链。
+公开检出不包含本机回放测试。

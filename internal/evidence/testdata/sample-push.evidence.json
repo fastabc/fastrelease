@@ -1,0 +1,261 @@
+{
+  "schema": 1,
+  "runs": [
+    {
+      "id": 1000000001,
+      "repository": "example/sdk",
+      "head_repository": "example/sdk",
+      "workflow": ".github/workflows/ci.yml",
+      "event": "push",
+      "ref": "refs/heads/master",
+      "requested_sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+      "head_sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+      "attempt": 1,
+      "latest_attempt": 1,
+      "status": "completed",
+      "conclusion": "success",
+      "total_jobs": 9,
+      "jobs": [
+        {
+          "id": 2000000001,
+          "run_id": 1000000001,
+          "attempt": 1,
+          "name": "Lint & Contracts",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Check contracts and module manifests",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ],
+          "checkouts": [
+            {
+              "repository": "example/sdk",
+              "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+            }
+          ]
+        },
+        {
+          "id": 2000000002,
+          "run_id": 1000000001,
+          "attempt": 1,
+          "name": "Native (windows-latest, Go 1.25.0)",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Verify root dependency purity and no reverse deps",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Locate MinGW GCC for Windows race detector",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Vet and race-test root + all submodules",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ],
+          "checkouts": [
+            {
+              "repository": "example/sdk",
+              "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+            }
+          ]
+        },
+        {
+          "id": 2000000003,
+          "run_id": 1000000001,
+          "attempt": 1,
+          "name": "Multi-Module Release Verification",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Verify tooling and frozen independent candidate source",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ],
+          "checkouts": [
+            {
+              "repository": "example/sdk",
+              "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+            }
+          ]
+        },
+        {
+          "id": 2000000004,
+          "run_id": 1000000001,
+          "attempt": 1,
+          "name": "Native (windows-latest, Go 1.27.5)",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Verify root dependency purity and no reverse deps",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Locate MinGW GCC for Windows race detector",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Vet and race-test root + all submodules",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ],
+          "checkouts": [
+            {
+              "repository": "example/sdk",
+              "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+            }
+          ]
+        },
+        {
+          "id": 2000000005,
+          "run_id": 1000000001,
+          "attempt": 1,
+          "name": "Native (macos-latest, Go 1.25.0)",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Verify root dependency purity and no reverse deps",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Vet and race-test root + all submodules",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ],
+          "checkouts": [
+            {
+              "repository": "example/sdk",
+              "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+            }
+          ]
+        },
+        {
+          "id": 2000000006,
+          "run_id": 1000000001,
+          "attempt": 1,
+          "name": "Native (ubuntu-latest, Go 1.27.5)",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Verify root dependency purity and no reverse deps",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Vet and race-test root + all submodules",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ],
+          "checkouts": [
+            {
+              "repository": "example/sdk",
+              "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+            }
+          ]
+        },
+        {
+          "id": 2000000007,
+          "run_id": 1000000001,
+          "attempt": 1,
+          "name": "Integration (Redis + Postgres + MySQL)",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Require live Redis coordinator conformance suite",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Require live PostgreSQL and MySQL conformance suites",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ],
+          "checkouts": [
+            {
+              "repository": "example/sdk",
+              "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+            }
+          ]
+        },
+        {
+          "id": 2000000008,
+          "run_id": 1000000001,
+          "attempt": 1,
+          "name": "Native (macos-latest, Go 1.27.5)",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Verify root dependency purity and no reverse deps",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Vet and race-test root + all submodules",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ],
+          "checkouts": [
+            {
+              "repository": "example/sdk",
+              "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+            }
+          ]
+        },
+        {
+          "id": 2000000009,
+          "run_id": 1000000001,
+          "attempt": 1,
+          "name": "Native (ubuntu-latest, Go 1.25.0)",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Verify root dependency purity and no reverse deps",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Vet and race-test root + all submodules",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Verify native Identity wire contract and OpenAPI",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ],
+          "checkouts": [
+            {
+              "repository": "example/sdk",
+              "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

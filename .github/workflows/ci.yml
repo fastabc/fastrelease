@@ -1,0 +1,36 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ['1.25.0', '1.27.5']
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: ${{ matrix.go }}
+          cache-dependency-path: go.sum
+      - name: Verify module metadata and source
+        run: |
+          go mod tidy -diff
+          go mod verify
+          test -z "$(gofmt -l cmd internal)"
+          go vet -mod=readonly ./...
+          go test -mod=readonly -race -count=1 ./...
+          go build -mod=readonly -o "$RUNNER_TEMP/fastrelease" ./cmd/fastrelease
+          "$RUNNER_TEMP/fastrelease" modules --repo . --ref "$GITHUB_SHA"
+    env:
+      GOWORK: 'off'
+      GOTOOLCHAIN: local

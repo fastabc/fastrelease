@@ -1,0 +1,177 @@
+# FastRelease
+
+English | [中文](README.zh.md)
+
+**Inspect Go release manifests and their dependencies at a specific Git commit.**
+
+FastRelease is a read-only CLI for multi-module Go and frontend repositories.
+It reads local Git objects, checks SDKs and CLIs against an explicit policy
+and identifies the source commit of each module in a staged or single-commit
+release.
+
+## What you get
+
+| Command | Use it for |
+| --- | --- |
+| `modules` | List Go modules, package.json files and GitHub Actions workflows. Filter Go modules by role or print one directory per line. |
+| `plan` | Compute tags, dependency layers, event-aware push batches and required gates. List excluded non-release modules. |
+| `check` | Validate the development graph, a strict target closure (including same-repository `go.sum` integrity), or local release tags with ancestry checks. |
+| `doctor` | Report Git, the build and local Go versions, module minimums, policy source/blob, SSH signers file availability and optional `gh` discovery. |
+| `candidate` | Qualify frozen SDK candidates with isolated caches, committed consumer fixtures or explicit build-only targets. |
+| `verify` | Verify public downloads, SumDB, independent Git provenance and consumer checks. |
+| `api-check` | Compare frozen SDK APIs, rejecting breaking changes and patch additions. |
+| `ci-evidence` | Check exact SHA, workflow attempts, jobs and steps. |
+| `frontend` | Plan npm packages and verify tarballs and dynamic bundles. |
+| `status` / `tag` / `push` / `publish` | Inspect or preview release actions; never write. |
+| `rehearse` | Exercise real signed local Git tags, exact pushes, and recovery in self-generated temporary repositories. |
+
+Manifest compliance is not proof of consumer, CI, artifact or platform success.
+Qualification requires explicit source trust; public network verification is
+opt-in. FastRelease does not create tags, push, or publish; `--apply` is not
+implemented for real releases. The isolated `rehearse --apply-local-fixture`
+command accepts no external repo or remote and creates only disposable fixtures.
+Keep each project's native release gates in place.
+
+## Getting started
+
+Build from the repository root with Git and Go 1.25.0 or later. The only Go
+dependency is `golang.org/x/mod`. All commands default to the current repository
+and its committed `HEAD`. Uncommitted files never supply source data.
+
+This repository ships no project policy. Keep each reviewed policy outside the
+public tree (for example under `examples/projects/`, ignored by Git) and pass
+it with `--policy`, or read a committed policy directly from the target
+repository with `--policy-path` (optionally `--policy-ref`). Passing both
+requires them to match byte-for-byte.
+
+```sh
+export GOWORK=off GOTOOLCHAIN=local
+REPO=../example-sdk
+POLICY=examples/projects/go/example-sdk.json   # local, not committed
+
+go build -mod=readonly -o ./fastrelease ./cmd/fastrelease
+./fastrelease modules --repo "$REPO" --ref HEAD
+./fastrelease modules --repo "$REPO" --policy "$POLICY" \
+  --version v1.0.0 --role sdk --format dirs
+./fastrelease doctor --repo "$REPO" --policy "$POLICY"
+./fastrelease doctor --repo "$REPO" --policy-path tools/release-policy.json
+```
+
+JSON is the default output. `requires` contains exact same-repository edges.
+`external_requires` holds the remaining pins. `unresolved` flags references
+under the root namespace with no matching manifest. A package's `private`
+flag and local dependency links describe the workspace only.
+
+### Replay a staged release
+
+```sh
+./fastrelease plan --repo "$REPO" --policy "$POLICY" \
+  --ref refs/tags/v1.0.0 --version v1.0.0
+./fastrelease check --repo "$REPO" --policy "$POLICY"
+./fastrelease check --repo "$REPO" --policy "$POLICY" \
+  --ref refs/tags/v1.0.0 --strict --version v1.0.0 \
+  --target . --target wire
+./fastrelease check --repo "$REPO" --policy "$POLICY" \
+  --ref refs/tags/client/v1.0.0 --tag client/v1.0.0
+./fastrelease check --repo "$REPO" --policy "$POLICY" \
+  --published --version v1.0.0
+```
+
+In a staged release, an upstream base layer (such as `.` and `wire`) can pass
+strict checks at an earlier commit while downstream modules still carry local
+replacements; downstream modules are pinned and tagged at a descendant commit.
+
+- `check` validates the entire graph, including tests. A local replacement must point to the exact SDK directory (unless explicitly declared in `development_external_replaces`). An internal `v0.0.0` requires that replacement. Toolchain and exclude overrides are rejected on publishable modules.
+- `--strict --version` additionally checks each selected target and all its upstream dependencies. It rejects replacements, placeholder and rehearsal versions, internal pins that differ from the requested version, and missing or mismatched same-repository `go.sum` entries (exact upstream `/go.mod` hash plus valid `h1:` archive hash for direct requirements). The default selection is all publishable targets.
+- `--tag` derives a strict target and version from a tag name. `--ref` independently selects the commit to inspect. Use the exact `refs/tags/...` ref to inspect the tagged tree.
+- `--published --version` gets the inventory from the local root tag and checks each selected module and dependency at its own tag. It excludes `--ref` and `--tag`, enforces single-commit coherence when `same_commit` is true, and verifies Git ancestry between upstream and downstream tags in staged releases. The report records the commit, `go.mod` SHA-256 and configured fixture blob ID. Public availability and consumer tests remain separate.
+- `doctor --allowed-signers FILE` checks readability for this run only. Otherwise Git supplies the configured path. Readability does not establish trust.
+
+## Project policy
+
+Pass a reviewed JSON file with `--policy`, a committed repository path with
+`--policy-path`, or both. Reports include `policy_sha256` (and `policy_blob`
+when loaded from Git). The minimum policy names the root module and classifies
+every module directory.
+
+```json
+{
+  "module": "example.org/lib",
+  "roles": {
+    ".": "sdk",
+    "wire": "sdk",
+    "client": "sdk",
+    "cmd/tool": "cli",
+    "internal/integration": "test"
+  },
+  "same_commit": true,
+  "release_order": "sdk-first",
+  "tag_event_patterns": ["cmd/tool/v*"],
+  "partial_fixtures": true,
+  "fixtures": {
+    ".": "tools/testdata/root_test.go"
+  },
+  "build_only_targets": ["wire", "client"]
+}
+```
+
+- `roles` classifies every discovered Go module as `sdk`, `cli`, `app`, `test`, `example` or `benchmark`. Only `sdk` and `cli` receive Go module tags; `app` modules are inventory-only.
+- `fixtures` maps SDK directories to committed consumer test files. When `partial_fixtures` is true, SDKs without fixtures may be listed explicitly in `build_only_targets` to run blank-import compilation and `go vet` against the module archive; build-only targets report `tests_passed: 0` and a distinct scope (`build-only-no-fixture`) so they cannot be mistaken for fixture tests.
+- `root_requires` fixes the exact root `go.mod` require set (including indirect requirements) and aligns matching pins across modules. `exact_dependencies` and `forbid_dependencies` constrain transitive same-repository dependencies by directory. `forbid_requires` blocks named modules in a specific `go.mod`, including indirect requirements.
+- `versions` permits independent module versions, `release_order` selects `dependency`, `sdk-first` or `root-last` ordering, and `same_commit` requires one source commit for all targets.
+- `tag_event_patterns` declares which tags trigger GitHub Actions workflows (supporting `*` and `**`). Event-triggering tags are capped at 3 per push; non-triggering tags stay in one atomic push per phase. Omitting `tag_event_patterns` conservatively caps every push at 3 tags.
+- Unknown fields and duplicate keys fail.
+
+Use canonical releases such as `v1.2.3` or `v1.2.3-rc.1`. A module path may
+end in `/v2` when `go.mod` stays at the module root. Physical major-version
+subdirectories remain unsupported.
+
+## Independent consumers and other products
+
+```sh
+./fastrelease candidate --repo "$REPO" --policy "$POLICY" \
+  --version v1.0.1 --trust-fixtures
+./fastrelease verify --repo "$REPO" --policy "$POLICY" \
+  --version v1.0.0 --published --network --trust-fixtures
+./fastrelease api-check --repo "$REPO" --policy "$POLICY" \
+  --base v1.0.0 --version v1.0.1 --trust-source --tool-network
+./fastrelease frontend plan --repo "$WEB_REPO" --policy "$FRONTEND_POLICY"
+./fastrelease status --repo "$REPO" --policy "$POLICY" --version v1.0.0
+./fastrelease rehearse --apply-local-fixture
+```
+
+Candidates use frozen Git objects and synthetic module archives, never as
+published evidence; release-ready pins also verify committed cohort `go.sum`
+hashes against the actual computed archive and `go.mod` hashes. Public
+verification compares proxy downloads with independent Git provenance.
+`--trust-fixtures` trusts the selected source; isolated Go caches are not a
+process sandbox. The pinned `apidiff` utility needs Go 1.26 or later;
+`--tool-network` enables fetching that utility only. Source dependencies must
+be available locally. Use `--base-policy` for a separately reviewed historical
+policy when fixture paths or independent module versions differ.
+
+CI evidence can be checked offline (see
+[sample evidence](internal/evidence/testdata/README.md)); `--github` explicitly
+enables read-only remote corroboration. Frontend tarball and dynamic validation
+require actual artifacts and a local reviewed package policy. Local builds
+never attest npm publication.
+
+## Development
+
+```sh
+export GOWORK=off GOTOOLCHAIN=local
+go mod tidy -diff
+go mod verify
+test -z "$(gofmt -l cmd internal)"
+go vet -mod=readonly ./...
+go test -race -mod=readonly -count=1 ./...
+```
+
+Public tests use temporary Git repositories and synthetic `example.org`
+policies. Local policies under `examples/projects/` and real-repository replays
+in `*_local_test.go` are ignored by Git and skip when absent; set
+`FASTRELEASE_REQUIRE_LOCAL_POLICIES=1` and `FASTRELEASE_REQUIRE_REPLAY=1`
+during local acceptance to turn missing policies or checkouts into failures.
+
+The [CI workflow](.github/workflows/ci.yml) tests the minimum and the current
+project toolchains. Local replays are not part of a public checkout.
