@@ -228,6 +228,23 @@ func TestPreviewBatchesStagingAndGuardrails(t *testing.T) {
 	if len(rq.Batches) != 2 || len(rq.Batches[0]) != 5 || len(rq.Batches[1]) != 1 || rq.Batches[1][0] != "v0.1.0" || rq.PolicyBlob == "" {
 		t.Fatalf("unexpected quiet/policy-path preview: %+v", rq)
 	}
+	// --tag derives target/version for status; --version auto works for status only.
+	rt, e := inspect("status", options{repo: f.d, ref: qSHA, policyPath: "tools/policy.json", tag: "a/v0.1.0"})
+	if e != nil || len(rt.Targets) != 1 || rt.Targets[0].Dir != "a" || rt.Targets[0].Tag != "a/v0.1.0" {
+		t.Fatalf("status --tag failed: %+v %v", rt, e)
+	}
+	if _, e := inspect("status", options{repo: f.d, ref: qSHA, policyPath: "tools/policy.json", tag: "a/v0.1.0", targets: []string{"."}}); e == nil {
+		t.Fatal("status --tag with --target unexpectedly accepted")
+	}
+	ra, e := inspect("status", options{repo: f.d, ref: qSHA, policyPath: "tools/policy.json", version: "auto"})
+	if e != nil || len(ra.Batches) != 2 || !strings.HasSuffix(ra.Batches[1][0], "-candidate.0") {
+		t.Fatalf("status --version auto failed: %+v %v", ra, e)
+	}
+	for _, action := range []string{"tag", "push", "publish"} {
+		if _, e := inspect(action, options{repo: f.d, ref: qSHA, policyPath: "tools/policy.json", version: "auto"}); e == nil {
+			t.Fatalf("%s --version auto unexpectedly accepted", action)
+		}
+	}
 }
 func TestOriginAliasAndSplitPush(t *testing.T) {
 	f := newFixture(t)

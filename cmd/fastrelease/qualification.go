@@ -15,6 +15,7 @@ import (
 	"github.com/fastabc/fastrelease/internal/evidence"
 	"github.com/fastabc/fastrelease/internal/frontend"
 	"github.com/fastabc/fastrelease/internal/inventory"
+	"github.com/fastabc/fastrelease/internal/plan"
 	"github.com/fastabc/fastrelease/internal/releasecontrol"
 )
 
@@ -26,7 +27,7 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 		return true, evidence.Run(args[1:], out)
 	case "frontend":
 		return true, runFrontend(args[1:], out, diag)
-	case "candidate", "verify", "api-check":
+	case "prefetch", "candidate", "verify", "api-check":
 	default:
 		return false, nil
 	}
@@ -37,7 +38,7 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 	policyPath := fs.String("policy-path", "", "reviewed policy file inside a frozen commit of --repo")
 	policyRef := fs.String("policy-ref", "", "commit holding --policy-path (defaults to --ref or root tag)")
 	ref := fs.String("ref", "", "candidate commit (default HEAD)")
-	ver := fs.String("version", "", "canonical release version")
+	ver := fs.String("version", "", "canonical release version (or auto for candidate; next-minor/next-patch for api-check)")
 	goBinary := fs.String("go", "", "explicit Go toolchain executable")
 	timeout := fs.Duration("timeout", 10*time.Minute, "maximum qualification time")
 	var targets []string
@@ -49,26 +50,37 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 		return nil
 	})
 	var req consumer.Request
+	var pre consumer.PrefetchRequest
 	var api apicheck.Request
-	var basePolicy string
-	if command == "api-check" {
+	var basePolicy, tag string
+	switch command {
+	case "prefetch":
+		fs.StringVar(&pre.Base, "base", "", "optional published baseline version (or latest) to prefetch for api-check")
+		fs.BoolVar(&pre.MatchGo, "match-go", false, "select SDK modules whose Go floor matches --go")
+		fs.BoolVar(&pre.Network, "network", false, "explicitly authorize downloading external module dependencies")
+	case "api-check":
 		fs.StringVar(&basePolicy, "base-policy", "", "optional separately reviewed historical policy")
-		fs.StringVar(&api.Base, "base", "", "explicit published baseline version")
+		fs.StringVar(&api.Base, "base", "", "explicit published baseline version (or latest)")
 		fs.StringVar(&api.APIDiff, "apidiff", "", "preinstalled pinned apidiff binary (optional)")
 		fs.BoolVar(&api.TrustSource, "trust-source", false, "authorize loading frozen Go source using apidiff")
 		fs.BoolVar(&api.ToolNetwork, "tool-network", false, "authorize fetching only the pinned public apidiff utility and its dependencies")
-	} else {
+	default:
 		fs.BoolVar(&req.TrustFixtures, "trust-fixtures", false, "authorize running chosen committed API fixtures")
+		fs.BoolVar(&req.MatchGo, "match-go", false, "select SDK modules whose Go floor matches --go")
 		if command == "verify" {
 			fs.BoolVar(&req.Published, "published", false, "consume exact public version tags")
 			fs.BoolVar(&req.Network, "network", false, "authorize the public Go proxy, SumDB and direct VCS provenance")
+			fs.StringVar(&tag, "tag", "", "derive published SDK target and version from a release tag name")
 		}
 	}
 	if err := fs.Parse(args[1:]); err != nil {
 		return true, err
 	}
-	if fs.NArg() != 0 || (*policy == "" && *policyPath == "") || *ver == "" || *timeout <= 0 {
-		return true, errors.New("require --policy or --policy-path, --version, positive --timeout and no positional arguments")
+	if fs.NArg() != 0 || (*policy == "" && *policyPath == "") || *timeout <= 0 {
+		return true, errors.New("require --policy or --policy-path, positive --timeout and no positional arguments")
+	}
+	if command != "prefetch" && *ver == "" && tag == "" {
+		return true, errors.New("require --version (or --tag for verify)")
 	}
 	if slices.Contains(targets, "all") {
 		if len(targets) != 1 {
@@ -79,9 +91,14 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 	if command == "verify" && !req.Published {
 		return true, errors.New("verify requires --published; local candidate uses candidate")
 	}
+	if tag != "" && (len(targets) > 0 || req.MatchGo) {
+		return true, errors.New("--tag cannot be combined with --target or --match-go")
+	}
 	pRef := *policyRef
 	if pRef == "" && *policyPath != "" {
 		switch {
+		case command == "verify" && tag != "":
+			pRef = "refs/tags/" + tag
 		case command == "verify" && req.Published:
 			pRef = "refs/tags/" + *ver
 		case *ref != "":
@@ -98,6 +115,15 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 	defer cancel()
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
+	if command == "prefetch" {
+		pre.Ref, pre.GoBinary, pre.Targets = *ref, *goBinary, targets
+		report, e := consumer.Prefetch(ctx, *repo, raw, pre)
+		if e != nil {
+			return true, e
+		}
+		report.PolicyBlob = meta.Blob
+		return true, enc.Encode(report)
+	}
 	if command == "api-check" {
 		if basePolicy != "" {
 			api.BasePolicy, err = os.ReadFile(basePolicy)
@@ -115,7 +141,25 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 		}
 		return true, e
 	}
-	req.Ref, req.Version, req.GoBinary, req.Targets = *ref, *ver, *goBinary, targets
+	version := *ver
+	if command == "verify" && tag != "" {
+		dir, tv, err := plan.ParseTag(raw, tag)
+		if err != nil {
+			return true, err
+		}
+		if version != "" && version != tv {
+			return true, errors.New("--tag determines target and version")
+		}
+		targets = []string{dir}
+		version = tv
+	}
+	if command == "candidate" && version == "auto" {
+		version, err = plan.ResolveVersion(*repo, *ref, raw, version)
+		if err != nil {
+			return true, err
+		}
+	}
+	req.Ref, req.Version, req.GoBinary, req.Targets = *ref, version, *goBinary, targets
 	report, e := consumer.Run(ctx, *repo, raw, req)
 	if e != nil {
 		return true, e

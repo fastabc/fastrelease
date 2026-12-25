@@ -3,8 +3,6 @@ package plan
 import (
 	"errors"
 	"fmt"
-	"path"
-	"strings"
 
 	"github.com/fastabc/fastrelease/internal/inventory"
 )
@@ -42,12 +40,9 @@ func (r *Request) normalize(p policy) error {
 		return errors.New("--published uses exact local tags and cannot take --ref or --tag")
 	}
 	if r.Tag != "" {
-		dir, v := ".", r.Tag
-		if i := strings.LastIndexByte(r.Tag, '/'); i >= 0 {
-			dir, v = r.Tag[:i], r.Tag[i+1:]
-		}
-		if releaseVersion(v) != nil || !publishable(p.Roles[dir]) || path.Join(dir, v) != r.Tag || (p.Versions[dir] != "" && p.Versions[dir] != v) {
-			return fmt.Errorf("unknown or invalid SDK tag %q", r.Tag)
+		dir, v, err := p.parseTag(r.Tag)
+		if err != nil {
+			return err
 		}
 		if len(r.Targets) != 0 || (r.Version != "" && p.targetVersion(dir, r.Version) != v) {
 			return errors.New("--tag determines target and version")

@@ -8,6 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+
+	"golang.org/x/mod/module"
+	"golang.org/x/mod/semver"
 )
 
 // MaxPolicyBytes bounds a reviewed policy read from a file or a Git blob.
@@ -107,4 +110,63 @@ func LoadPolicy(repo, file, gitPath, gitRef string) ([]byte, PolicySource, error
 		meta.Source = "explicit-file+" + meta.Source
 	}
 	return blobRaw, meta, nil
+}
+
+// ResolveRefOptional resolves an exact full ref (such as refs/tags/v1.0.0) to
+// its peeled commit SHA. It returns ("", false, nil) only when the ref is
+// absent; any other Git failure returns an error.
+func ResolveRefOptional(repo, fullRef string) (string, bool, error) {
+	if !strings.HasPrefix(fullRef, "refs/") {
+		return "", false, fmt.Errorf("expected full ref starting with refs/, got %q", fullRef)
+	}
+	raw, err := git(repo, "for-each-ref", "--format=%(refname) %(objectname)", "--", fullRef)
+	if err != nil {
+		return "", false, err
+	}
+	found := false
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		f := strings.Fields(line)
+		if len(f) == 2 && f[0] == fullRef {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return "", false, nil
+	}
+	sha, err := Resolve(repo, fullRef)
+	if err != nil {
+		return "", false, err
+	}
+	return sha, true, nil
+}
+
+// LatestStableRootTag returns the highest canonical stable root release tag
+// (no directory prefix, no prerelease, matching rootModule's major version)
+// present in repo's local refs/tags namespace.
+func LatestStableRootTag(repo, rootModule string) (string, error) {
+	raw, err := git(repo, "for-each-ref", "--format=%(refname:short)", "refs/tags")
+	if err != nil {
+		return "", err
+	}
+	best := ""
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		tag := strings.TrimSpace(line)
+		if tag == "" || strings.Contains(tag, "/") {
+			continue
+		}
+		if !semver.IsValid(tag) || module.CanonicalVersion(tag) != tag || semver.Canonical(tag) != tag || semver.Prerelease(tag) != "" || tag == "v0.0.0" {
+			continue
+		}
+		if module.Check(rootModule, tag) != nil {
+			continue
+		}
+		if best == "" || semver.Compare(tag, best) > 0 {
+			best = tag
+		}
+	}
+	if best == "" {
+		return "", fmt.Errorf("no published stable root tag found for %s", rootModule)
+	}
+	return best, nil
 }

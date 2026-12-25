@@ -13,16 +13,17 @@ release.
 
 | Command | Use it for |
 | --- | --- |
-| `modules` | List Go modules, package.json files and GitHub Actions workflows. Filter Go modules by role or print one directory per line. |
-| `plan` | Compute tags, dependency layers, event-aware push batches and required gates. List excluded non-release modules. |
+| `modules` | List Go modules, package.json files and GitHub Actions workflows. Filter Go modules by role or `--go-floor`, or print one directory per line. |
+| `plan` | Compute tags, dependency layers, event-aware push batches and required gates (supports `--version auto` for prospective previews). List excluded non-release modules. |
 | `check` | Validate the development graph, a strict target closure (including same-repository `go.sum` integrity), or local release tags with ancestry checks. |
 | `doctor` | Report Git, the build and local Go versions, module minimums, policy source/blob, SSH signers file availability and optional `gh` discovery. |
-| `candidate` | Qualify frozen SDK candidates with isolated caches, committed consumer fixtures or explicit build-only targets. |
-| `verify` | Verify public downloads, SumDB, independent Git provenance and consumer checks. |
-| `api-check` | Compare frozen SDK APIs, rejecting breaking changes and patch additions. |
+| `prefetch` | Explicitly warm the local Go module cache from frozen commits (`--network`, optional `--match-go` and `--base`) without fetching unpublished same-repository modules. |
+| `candidate` | Qualify frozen SDK candidates with isolated caches, committed consumer fixtures or explicit build-only targets (supports `--version auto` and `--match-go`). |
+| `verify` | Verify public downloads, SumDB, independent Git provenance and consumer checks (supports `--tag` and `--match-go`). |
+| `api-check` | Compare frozen SDK APIs, rejecting breaking changes and patch additions (supports `--base latest` and `--version next-minor\|next-patch`). |
 | `ci-evidence` | Check exact SHA, workflow attempts, jobs and steps. |
 | `frontend` | Plan npm packages and verify tarballs and dynamic bundles. |
-| `status` / `tag` / `push` / `publish` | Inspect or preview release actions; never write. |
+| `status` / `tag` / `push` / `publish` | Inspect or preview release actions (`--tag` supported; `status` also supports `--version auto`); never write. |
 | `rehearse` | Exercise real signed local Git tags, exact pushes, and recovery in self-generated temporary repositories. |
 
 Manifest compliance is not proof of consumer, CI, artifact or platform success.
@@ -41,10 +42,10 @@ Download a prebuilt archive and verify `SHA256SUMS` from GitHub Releases
 source with Go 1.25.0 or later:
 
 ```sh
-GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.1.1
+GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.1.2
 ```
 
-**Platform support:** `v0.1.1` runs native test suites on Linux (CI) and macOS
+**Platform support:** `v0.1.2` runs native test suites on Linux (CI) and macOS
 `arm64` (local). Windows and other release archive platforms are cross-built;
 native validation on additional platforms is planned for subsequent releases.
 
@@ -145,26 +146,38 @@ subdirectories remain unsupported.
 ## Independent consumers and other products
 
 ```sh
-./fastrelease candidate --repo "$REPO" --policy "$POLICY" \
-  --version v1.0.1 --trust-fixtures
-./fastrelease verify --repo "$REPO" --policy "$POLICY" \
-  --version v1.0.0 --published --network --trust-fixtures
-./fastrelease api-check --repo "$REPO" --policy "$POLICY" \
-  --base v1.0.0 --version v1.0.1 --trust-source --tool-network
+./fastrelease prefetch --repo "$REPO" --policy-path tools/release-policy.json \
+  --match-go --network
+./fastrelease candidate --repo "$REPO" --policy-path tools/release-policy.json \
+  --version auto --match-go --trust-fixtures
+./fastrelease verify --repo "$REPO" --policy-path tools/release-policy.json \
+  --tag client/v1.0.0 --published --network --trust-fixtures
+./fastrelease api-check --repo "$REPO" --policy-path tools/release-policy.json \
+  --base latest --version next-minor --trust-source --tool-network
 ./fastrelease frontend plan --repo "$WEB_REPO" --policy "$FRONTEND_POLICY"
-./fastrelease status --repo "$REPO" --policy "$POLICY" --version v1.0.0
+./fastrelease status --repo "$REPO" --policy-path tools/release-policy.json --version auto
 ./fastrelease rehearse --apply-local-fixture
 ```
 
 Candidates use frozen Git objects and synthetic module archives, never as
 published evidence; release-ready pins also verify committed cohort `go.sum`
-hashes against the actual computed archive and `go.mod` hashes. Public
-verification compares proxy downloads with independent Git provenance.
-`--trust-fixtures` trusts the selected source; isolated Go caches are not a
-process sandbox. The pinned `apidiff` utility needs Go 1.26 or later;
-`--tool-network` enables fetching that utility only. Source dependencies must
-be available locally. Use `--base-policy` for a separately reviewed historical
-policy when fixture paths or independent module versions differ.
+hashes against the actual computed archive and `go.mod` hashes. For read-only
+previews and offline candidates (`plan`, `status`, `candidate`), `--version auto`
+selects an unreleased coordinated same-repository pin verbatim (preserving
+strict `go.sum` checks) or derives a non-colliding `-candidate.N` version after
+an already-published tag; strict checks (`check --strict`) and publication
+previews (`tag`, `push`, `publish`) still require an explicit version or `--tag`.
+`--match-go` selects only SDK modules whose declared Go floor matches `--go`.
+`prefetch --network` warms the local module download cache from frozen commits
+(excluding unpublished same-repository modules; add `--base latest` to also warm
+published baseline modules for offline `api-check`). Public verification
+compares proxy downloads with independent Git provenance and accepts `--tag`
+symmetrically with `check`. `--trust-fixtures` trusts the selected source;
+isolated Go caches are not a process sandbox. The pinned `apidiff` utility needs
+Go 1.26 or later; `--tool-network` enables fetching that utility only. Source
+dependencies must be available locally. Use `--base-policy` for a separately
+reviewed historical policy when fixture paths or independent module versions
+differ.
 
 CI evidence can be checked offline (see
 [sample evidence](internal/evidence/testdata/README.md)); `--github` explicitly

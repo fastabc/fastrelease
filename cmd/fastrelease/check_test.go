@@ -334,3 +334,34 @@ func TestModuleOutputRedactsOverrides(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+func TestCLIAutoVersionGoFloorAndTagGuardrails(t *testing.T) {
+	p := makeProject(t)
+	p.write("adapter/go.mod", "module example.org/lib/adapter\ngo 1.26.0\nrequire example.org/lib v0.2.0\n")
+	p.write("integration/go.mod", "module example.org/lib/integration\ngo 1.26.0\nrequire (\n\texample.org/lib v0.2.0\n\texample.org/lib/adapter v0.0.0\n)\nreplace (\n\texample.org/lib => ..\n\texample.org/lib/adapter => ../adapter\n)\n")
+	p.snapshot()
+
+	// modules --go-floor filters by declared Go minimum.
+	dirs125 := strings.TrimSpace(p.invoke("", "modules", "--role", "sdk", "--go-floor", "1.25.0", "--format", "dirs"))
+	if dirs125 != "." {
+		t.Fatalf("go-floor 1.25.0: got %q, want .", dirs125)
+	}
+	dirs126 := strings.TrimSpace(p.invoke("", "modules", "--role", "sdk", "--go-floor", "go1.26.0", "--format", "dirs"))
+	if dirs126 != "adapter" {
+		t.Fatalf("go-floor 1.26.0: got %q, want adapter", dirs126)
+	}
+
+	// plan --version auto picks coordinated unreleased pin v0.2.0.
+	planOut := p.invoke("", "plan", "--version", "auto")
+	if !strings.Contains(planOut, `"version": "v0.2.0"`) {
+		t.Fatalf("plan --version auto: %s", planOut)
+	}
+	// check --strict never accepts auto.
+	p.invoke("expected a canonical release version", "check", "--strict", "--version", "auto")
+	// verify --tag guardrails.
+	p.invoke("verify requires --published", "verify", "--tag", "adapter/v0.2.0", "--trust-fixtures")
+	p.invoke("--tag cannot be combined", "verify", "--tag", "adapter/v0.2.0", "--target", ".", "--published", "--network", "--trust-fixtures")
+	p.invoke("--tag cannot be combined", "verify", "--tag", "adapter/v0.2.0", "--match-go", "--published", "--network", "--trust-fixtures")
+	// prefetch requires explicit --network.
+	p.invoke("explicit --network", "prefetch")
+}

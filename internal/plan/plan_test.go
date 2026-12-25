@@ -2,7 +2,10 @@ package plan
 
 import (
 	"encoding/json"
+	"os"
+	"os/exec"
 	"path"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -214,5 +217,97 @@ func TestTagEventBatchingAndPolicyFields(t *testing.T) {
 		if _, err := parsePolicy(mustJSON(bad)); err == nil {
 			t.Errorf("accepted invalid policy: %v", bad)
 		}
+	}
+}
+
+func TestParseTagAndResolveVersion(t *testing.T) {
+	pol := []byte(`{"module":"example.org/lib","roles":{".":"sdk","child":"sdk","internal/test":"test"}}`)
+	if dir, ver, err := ParseTag(pol, "v0.2.0"); err != nil || dir != "." || ver != "v0.2.0" {
+		t.Fatalf("ParseTag root: %q %q %v", dir, ver, err)
+	}
+	if dir, ver, err := ParseTag(pol, "child/v0.2.0"); err != nil || dir != "child" || ver != "v0.2.0" {
+		t.Fatalf("ParseTag child: %q %q %v", dir, ver, err)
+	}
+	for _, bad := range []string{"internal/test/v0.2.0", "unknown/v0.2.0", "v0.0.0-dryrun", "v0.2.0+meta"} {
+		if _, _, err := ParseTag(pol, bad); err == nil {
+			t.Errorf("ParseTag unexpectedly accepted %q", bad)
+		}
+	}
+
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	put := func(rel, body string) {
+		t.Helper()
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q")
+	put("go.mod", "module example.org/lib\n\ngo 1.25.0\n")
+	put("child/go.mod", "module example.org/lib/child\n\ngo 1.25.0\n\nrequire example.org/lib v0.2.0\n")
+	put("internal/test/go.mod", "module example.org/lib/internal/test\n\ngo 1.25.0\n\nrequire example.org/lib v0.0.0\nreplace example.org/lib => ../..\n")
+	git("add", ".")
+	git("commit", "-qm", "coordinated-unreleased")
+
+	// Unreleased coordinated pin resolves to exact version (v0.2.0).
+	if v, err := ResolveVersion(dir, "HEAD", pol, "auto"); err != nil || v != "v0.2.0" {
+		t.Fatalf("unreleased coordinated auto: got %q err=%v", v, err)
+	}
+	// Explicit version passes through unchanged.
+	if v, err := ResolveVersion(dir, "HEAD", pol, "v0.9.0"); err != nil || v != "v0.9.0" {
+		t.Fatalf("explicit version: got %q err=%v", v, err)
+	}
+	// Tagging HEAD at v0.2.0 still resolves to v0.2.0.
+	git("tag", "v0.2.0")
+	if v, err := ResolveVersion(dir, "HEAD", pol, "auto"); err != nil || v != "v0.2.0" {
+		t.Fatalf("current-commit tagged auto: got %q err=%v", v, err)
+	}
+	// Moving past v0.2.0 derives prospective v0.2.1-candidate.0.
+	put("note.txt", "post-release edit\n")
+	git("add", "note.txt")
+	git("commit", "-qm", "post-release")
+	if v, err := ResolveVersion(dir, "HEAD", pol, "auto"); err != nil || v != "v0.2.1-candidate.0" {
+		t.Fatalf("post-release auto: got %q err=%v", v, err)
+	}
+	// Existing candidate tag increments suffix.
+	git("tag", "v0.2.1-candidate.0")
+	if v, err := ResolveVersion(dir, "HEAD", pol, "auto"); err != nil || v != "v0.2.1-candidate.1" {
+		t.Fatalf("collision-avoided auto: got %q err=%v", v, err)
+	}
+	// Local replace in publishable SDK falls back to latest stable tag -> prospective version.
+	put("child/go.mod", "module example.org/lib/child\n\ngo 1.25.0\n\nrequire example.org/lib v0.0.0\nreplace example.org/lib => ..\n")
+	git("add", "child/go.mod")
+	git("commit", "-qm", "dev-replace")
+	if v, err := ResolveVersion(dir, "HEAD", pol, "auto"); err != nil || v != "v0.2.1-candidate.1" {
+		t.Fatalf("dev-replace auto: got %q err=%v", v, err)
+	}
+	// /v2 module without tags derives v2.0.1-candidate.0.
+	dir2 := t.TempDir()
+	git2 := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir2, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git2("init", "-q")
+	if err := os.WriteFile(filepath.Join(dir2, "go.mod"), []byte("module example.org/lib/v2\n\ngo 1.25.0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	git2("add", ".")
+	git2("commit", "-qm", "v2")
+	polV2 := []byte(`{"module":"example.org/lib/v2","roles":{".":"sdk"}}`)
+	if v, err := ResolveVersion(dir2, "HEAD", polV2, "auto"); err != nil || v != "v2.0.1-candidate.0" {
+		t.Fatalf("v2 auto: got %q err=%v", v, err)
 	}
 }

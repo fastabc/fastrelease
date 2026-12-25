@@ -12,16 +12,17 @@ FastRelease 是面向多模块 Go 与前端仓库的只读命令行工具。它�
 
 | 命令 | 用途 |
 | --- | --- |
-| `modules` | 列出 Go 模块、package.json 和 GitHub Actions 工作流。可按角色筛选 Go 模块，或每行输出一个目录。 |
-| `plan` | 计算标签、依赖层次、按事件触发规则分组的推送批次和前置门禁，列出排除的非发布模块。 |
+| `modules` | 列出 Go 模块、package.json 和 GitHub Actions 工作流。可按角色或 `--go-floor` 筛选 Go 模块，或每行输出一个目录。 |
+| `plan` | 计算标签、依赖层次、按事件触发规则分组的推送批次和前置门禁（支持 `--version auto` 演练预览），列出排除的非发布模块。 |
 | `check` | 检查完整开发依赖图、严格发布目标及其上游（含同仓 `go.sum` 完整性），或按本地标签回放并校验提交祖先关系。 |
 | `doctor` | 诊断 Git、编译与本机 Go 版本、模块最低版本、策略来源与 blob、SSH 签名者文件和可选的 `gh` 命令。 |
-| `candidate` | 在隔离缓存中验证冻结 SDK 候选，支持已提交的消费者样例或显式声明的 build-only 目标。 |
-| `verify` | 独立验证公开 Go 模块、SumDB、直连 Git 来源和消费者检查。 |
-| `api-check` | 对比冻结 SDK API，拒绝破坏性变更和 patch 新增接口。 |
+| `prefetch` | 按冻结提交显式预热本地 Go 模块下载缓存（需 `--network`，支持 `--match-go` 与 `--base`），不拉取未发布的同仓模块。 |
+| `candidate` | 在隔离缓存中验证冻结 SDK 候选，支持已提交的消费者样例或显式声明的 build-only 目标（支持 `--version auto` 与 `--match-go`）。 |
+| `verify` | 独立验证公开 Go 模块、SumDB、直连 Git 来源和消费者检查（支持 `--tag` 与 `--match-go`）。 |
+| `api-check` | 对比冻结 SDK API，拒绝破坏性变更和 patch 新增接口（支持 `--base latest` 与 `--version next-minor\|next-patch`）。 |
 | `ci-evidence` | 核对指定 SHA、运行尝试、任务及必需步骤。 |
 | `frontend` | 规划 npm 包，验证 tarball 和动态插件资源。 |
-| `status` / `tag` / `push` / `publish` | 只读检查与发布预览，不执行写入。 |
+| `status` / `tag` / `push` / `publish` | 只读检查与发布预览（支持 `--tag`；`status` 亦支持 `--version auto`），不执行写入。 |
 | `rehearse` | 在自动创建的临时 Git 仓中验证真实签名、推送和恢复。 |
 
 检查结果分层：清单合规不等于消费者、CI、制品或平台验收通过。默认只读；
@@ -39,10 +40,10 @@ FastRelease 是面向多模块 Go 与前端仓库的只读命令行工具。它�
 Go 1.25.0+ 从源码安装：
 
 ```sh
-GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.1.1
+GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.1.2
 ```
 
-**平台支持声明：** `v0.1.1` 仅在 Linux（CI）与 macOS `arm64`（本机）完成了原
+**平台支持声明：** `v0.1.2` 仅在 Linux（CI）与 macOS `arm64`（本机）完成了原
 生测试验证；Windows 及其他平台的发布归档为交叉编译产物，原生平台验证将在
 后续版本补齐。
 
@@ -139,24 +140,33 @@ go build -mod=readonly -o ./fastrelease ./cmd/fastrelease
 ## 独立消费者与其他产品
 
 ```sh
-./fastrelease candidate --repo "$REPO" --policy "$POLICY" \
-  --version v1.0.1 --trust-fixtures
-./fastrelease verify --repo "$REPO" --policy "$POLICY" \
-  --version v1.0.0 --published --network --trust-fixtures
-./fastrelease api-check --repo "$REPO" --policy "$POLICY" \
-  --base v1.0.0 --version v1.0.1 --trust-source --tool-network
+./fastrelease prefetch --repo "$REPO" --policy-path tools/release-policy.json \
+  --match-go --network
+./fastrelease candidate --repo "$REPO" --policy-path tools/release-policy.json \
+  --version auto --match-go --trust-fixtures
+./fastrelease verify --repo "$REPO" --policy-path tools/release-policy.json \
+  --tag client/v1.0.0 --published --network --trust-fixtures
+./fastrelease api-check --repo "$REPO" --policy-path tools/release-policy.json \
+  --base latest --version next-minor --trust-source --tool-network
 ./fastrelease frontend plan --repo "$WEB_REPO" --policy "$FRONTEND_POLICY"
-./fastrelease status --repo "$REPO" --policy "$POLICY" --version v1.0.0
+./fastrelease status --repo "$REPO" --policy-path tools/release-policy.json --version auto
 ./fastrelease rehearse --apply-local-fixture
 ```
 
 候选源码和模块归档仅使用冻结 Git 对象，合成版本不当作已发布证据；对已固
 定到目标版本的清单，候选校验还会将已提交的同仓 `go.sum` 哈希与实际归档及
-`go.mod` 哈希逐一比对。公开验证同时比较代理下载与独立 Git 来源。
-`--trust-fixtures` 表示信任所选源码；隔离 Go 缓存并非执行沙箱。API 工具需
-要至少 Go 1.26，`--tool-network` 只允许获取固定版本的 `apidiff`；被检查源
-码依赖走本地缓存。历史策略变化时可用 `--base-policy` 指定已审核的独立基准
-策略。
+`go.mod` 哈希逐一比对。只读预览与离线候选命令（`plan`、`status`、
+`candidate`）支持 `--version auto`：当同仓模块统一固定到尚未打标的候选版
+本且无本地替换时保留该精确版本（仍执行严格 `go.sum` 比对），在已发布标签
+之后的开发提交上则自动推导不冲突的 `-candidate.N` 版本；`check --strict`
+及 `tag`/`push`/`publish` 仍要求显式版本号或 `--tag`。`--match-go` 仅选
+择最低 Go 版本与 `--go` 匹配的 SDK。`prefetch --network` 从冻结提交预热
+本地外部依赖缓存（跳过未发布同仓模块；加 `--base latest` 可同时预热基线
+已发布模块供离线 `api-check` 使用）。公开验证同时比较代理下载与独立 Git
+来源，并与 `check` 对称支持 `--tag`。`--trust-fixtures` 表示信任所选源
+码；隔离 Go 缓存并非执行沙箱。API 工具需要至少 Go 1.26，`--tool-network`
+只允许获取固定版本的 `apidiff`；被检查源码依赖走本地缓存。历史策略变化时
+可用 `--base-policy` 指定已审核的独立基准策略。
 
 CI 证据可离线核对（参见[样例说明](internal/evidence/testdata/README.md)），
 明确使用 `--github` 时进行只读远端核对。前端 tarball 与动态资源验证需提供

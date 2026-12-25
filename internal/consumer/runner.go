@@ -23,9 +23,9 @@ import (
 )
 
 type Request struct {
-	Ref, Version, GoBinary            string
-	Targets                           []string
-	Published, Network, TrustFixtures bool
+	Ref, Version, GoBinary                     string
+	Targets                                    []string
+	Published, Network, TrustFixtures, MatchGo bool
 }
 type TargetResult struct {
 	Directory string   `json:"directory"`
@@ -60,6 +60,7 @@ type frozen struct {
 type sandbox struct{ dir, gobin, cache, build, private string }
 type policyBits struct {
 	FixtureDirect map[string][]string `json:"fixture_direct_requires"`
+	Fixtures      map[string]string   `json:"fixtures"`
 	Roles         map[string]string   `json:"roles"`
 	Module        string              `json:"module"`
 	Forbid        map[string][]string `json:"forbid_requires"`
@@ -79,9 +80,34 @@ func Run(ctx context.Context, repo string, raw []byte, req Request) (out Report,
 	if !req.Published && req.Network {
 		return out, errors.New("candidate is strictly offline; do not specify network")
 	}
+	if req.MatchGo && len(req.Targets) > 0 {
+		return out, errors.New("--match-go cannot be combined with --target")
+	}
 	var pol policyBits
 	if err = json.Unmarshal(raw, &pol); err != nil {
 		return out, err
+	}
+	tmp, err := os.MkdirTemp("", "fastrelease-consumer-*")
+	if err != nil {
+		return out, err
+	}
+	defer Cleanup(tmp)
+	s, err := newSandbox(ctx, tmp, req.GoBinary)
+	if err != nil {
+		return out, err
+	}
+	if req.MatchGo {
+		ref := req.Ref
+		if req.Published {
+			ref = "refs/tags/" + req.Version
+		} else if ref == "" {
+			ref = "HEAD"
+		}
+		matched, err := s.matchGoSDKs(ctx, repo, ref, raw)
+		if err != nil {
+			return out, err
+		}
+		req.Targets = matched
 	}
 	// All means all SDKs, never the CLI/application release channels.
 	// plan.Check subsequently validates the complete policy and development graph.
@@ -112,17 +138,17 @@ func Run(ctx context.Context, repo string, raw []byte, req Request) (out Report,
 			return out, fmt.Errorf("%s: independent Go SDK verifier does not verify this role", ev.Dir)
 		}
 
-		s, ok := trees[ev.Commit]
+		snap, ok := trees[ev.Commit]
 		if !ok {
-			s, err = inventory.Read(repo, ev.Commit)
+			snap, err = inventory.Read(repo, ev.Commit)
 			if err != nil {
 				return out, err
 			}
-			trees[ev.Commit] = s
+			trees[ev.Commit] = snap
 		}
-		for _, m := range s.Modules {
+		for _, m := range snap.Modules {
 			if m.Dir == ev.Dir {
-				f := frozen{ev, m, s}
+				f := frozen{ev, m, snap}
 				byDir[m.Dir] = f
 				byPath[m.Path] = f
 				break
@@ -133,15 +159,6 @@ func Run(ctx context.Context, repo string, raw []byte, req Request) (out Report,
 		if byDir[d].ev.Fixture == "" && !slices.Contains(pol.BuildOnly, d) {
 			return out, fmt.Errorf("%s: no trusted independent consumer fixture", d)
 		}
-	}
-	tmp, err := os.MkdirTemp("", "fastrelease-consumer-*")
-	if err != nil {
-		return out, err
-	}
-	defer Cleanup(tmp)
-	s, err := newSandbox(ctx, tmp, req.GoBinary)
-	if err != nil {
-		return out, err
 	}
 	source := map[string]string{}
 	if !req.Published {
@@ -249,6 +266,44 @@ func newSandbox(ctx context.Context, tmp, bin string) (sandbox, error) {
 	}
 	s := sandbox{tmp, filepath.Join(cfg.GOROOT, "bin", exe), cfg.GOMODCACHE, filepath.Join(tmp, "build"), strings.Join([]string{cfg.GOPRIVATE, cfg.GONOPROXY, cfg.GONOSUMDB}, ",")}
 	return s, nil
+}
+
+func (s sandbox) goVersion(ctx context.Context) (string, error) {
+	b, err := s.run(ctx, s.dir, filepath.Join(s.dir, "envcache"), "off", "none", false, "env", "GOVERSION")
+	if err != nil {
+		return "", err
+	}
+	gov := strings.TrimSpace(string(b))
+	if gov == "" {
+		return "", errors.New("could not determine Go toolchain version")
+	}
+	return gov, nil
+}
+
+func (s sandbox) matchGoSDKs(ctx context.Context, repo, ref string, raw []byte) ([]string, error) {
+	gov, err := s.goVersion(ctx)
+	if err != nil {
+		return nil, err
+	}
+	snap, err := inventory.Read(repo, ref)
+	if err != nil {
+		return nil, err
+	}
+	desc, err := plan.Describe(snap, raw, "")
+	if err != nil {
+		return nil, err
+	}
+	var targets []string
+	for _, m := range desc.Modules {
+		if m.Role == "sdk" && plan.Floor(m.Go) == gov {
+			targets = append(targets, m.Dir)
+		}
+	}
+	slices.Sort(targets)
+	if len(targets) == 0 {
+		return nil, fmt.Errorf("no SDK modules match Go floor %s", gov)
+	}
+	return targets, nil
 }
 func (s sandbox) run(ctx context.Context, dir, cache, proxy, skip string, public bool, args ...string) ([]byte, error) {
 	if public {

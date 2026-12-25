@@ -58,4 +58,21 @@ func TestAllSDKsRejectRemovedModuleBeforeToolExecution(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "child: previously published SDK missing") {
 		t.Fatalf("expected module removal, got %v", err)
 	}
+
+	// Latest tag resolution picks highest stable root tag and next-minor / next-patch derive rc versions.
+	git("tag", "v0.2.0-rc.1")
+	if got, err := nextAPIVersion("v0.2.0", "next-minor"); err != nil || got != "v0.3.0-rc.1" {
+		t.Fatalf("next-minor: %q %v", got, err)
+	}
+	if got, err := nextAPIVersion("v0.2.0", "next-patch"); err != nil || got != "v0.2.1-rc.1" {
+		t.Fatalf("next-patch: %q %v", got, err)
+	}
+	if _, err := nextAPIVersion("v0.2.0-rc.1", "next-minor"); err == nil {
+		t.Fatal("prerelease base accepted for next-minor")
+	}
+	// Base="latest" must ignore v0.2.0-rc.1 and pick v0.1.0, then fail on removed child module before executing Go.
+	rep, err := Run(context.Background(), dir, []byte(`{"module":"github.com/example/lib","roles":{".":"sdk"}}`), Request{Base: "latest", Version: "next-minor", TrustSource: true, BasePolicy: []byte(`{"module":"github.com/example/lib","roles":{".":"sdk","child":"sdk"}}`), GoBinary: "must-not-execute"})
+	if err == nil || !strings.Contains(err.Error(), "child: previously published SDK missing") || rep.Base != "v0.1.0" || rep.Version != "v0.2.0-rc.1" {
+		t.Fatalf("latest+next-minor: rep=%+v err=%v", rep, err)
+	}
 }

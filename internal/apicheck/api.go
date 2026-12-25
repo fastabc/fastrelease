@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/fastabc/fastrelease/internal/consumer"
@@ -56,6 +57,26 @@ func Run(ctx context.Context, repo string, raw []byte, req Request) (Report, err
 	out := Report{Scope: "frozen-public-go-api-native", Tool: toolModule + "/cmd/apidiff@" + ToolVersion, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, Base: req.Base, Version: req.Version, Results: []Result{}}
 	if !req.TrustSource {
 		return out, errors.New("api-check requires --trust-source for loading committed Go source")
+	}
+	if req.Base == "latest" {
+		rootMod, err := plan.ModulePath(raw)
+		if err != nil {
+			return out, err
+		}
+		latest, err := inventory.LatestStableRootTag(repo, rootMod)
+		if err != nil {
+			return out, err
+		}
+		req.Base = latest
+		out.Base = latest
+	}
+	if req.Version == "next-minor" || req.Version == "next-patch" {
+		derived, err := nextAPIVersion(req.Base, req.Version)
+		if err != nil {
+			return out, err
+		}
+		req.Version = derived
+		out.Version = derived
 	}
 	if req.Base == "" || req.Version == "" || !semver.IsValid(req.Base) || !semver.IsValid(req.Version) || semver.Compare(req.Version, req.Base) < 0 {
 		return out, errors.New("api-check requires an explicit released base and candidate version >= base")
@@ -240,6 +261,26 @@ func acceptable(base, candidate, changes, incompatible string) bool {
 	}
 	sameMinor := semver.MajorMinor(base) == semver.MajorMinor(candidate)
 	return strings.TrimSpace(incompatible) == "" && (!sameMinor || strings.TrimSpace(changes) == "")
+}
+
+func nextAPIVersion(base, mode string) (string, error) {
+	if !semver.IsValid(base) || semver.Canonical(base) != base || semver.Prerelease(base) != "" {
+		return "", fmt.Errorf("%s requires a canonical stable base version, got %q", mode, base)
+	}
+	parts := strings.Split(strings.TrimPrefix(base, "v"), ".")
+	if len(parts) != 3 {
+		return "", fmt.Errorf("invalid base version %q", base)
+	}
+	maj, err1 := strconv.Atoi(parts[0])
+	min, err2 := strconv.Atoi(parts[1])
+	patch, err3 := strconv.Atoi(parts[2])
+	if err1 != nil || err2 != nil || err3 != nil {
+		return "", fmt.Errorf("invalid base version %q", base)
+	}
+	if mode == "next-minor" {
+		return fmt.Sprintf("v%d.%d.0-rc.1", maj, min+1), nil
+	}
+	return fmt.Sprintf("v%d.%d.%d-rc.1", maj, min, patch+1), nil
 }
 
 // Only the trusted existing dependency cache is consulted. No external Go

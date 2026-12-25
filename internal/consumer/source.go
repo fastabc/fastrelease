@@ -271,16 +271,51 @@ func (l ledger) bytes() []byte {
 	slices.Sort(lines)
 	return []byte(strings.Join(lines, ""))
 }
-func collect(ctx context.Context, repo string, closure []frozen, paths map[string]string) (ledger, error) {
+func collect(ctx context.Context, repo string, closure []frozen, paths map[string]string, rootModule string) (ledger, error) {
 	l := ledger{}
+	rootPrefix, _, _ := module.SplitPathVersion(rootModule)
+	sameRepo := func(p string) bool {
+		return rootPrefix != "" && (p == rootPrefix || strings.HasPrefix(p, rootPrefix+"/"))
+	}
+	seenTrees := map[string]inventory.Snapshot{}
+	closureSums := map[string]bool{}
 	for _, n := range closure {
-		oid := n.tree.Files[path.Join(n.mod.Dir, "go.sum")]
+		sumPath := path.Join(n.mod.Dir, "go.sum")
+		closureSums[n.ev.Commit+"\x00"+sumPath] = true
+		seenTrees[n.ev.Commit] = n.tree
+		oid := n.tree.Files[sumPath]
 		if oid != "" {
 			b, e := blob(ctx, repo, oid)
 			if e != nil {
 				return nil, e
 			}
 			if e = l.parse(b, func(p, v string) bool { return paths[p] != "" && strings.TrimSuffix(v, "/go.mod") == paths[p] }); e != nil {
+				return nil, e
+			}
+		}
+	}
+	// Pre-Go-1.17 transitive modules (e.g. testify -> yaml.v3 -> check.v1) can
+	// cause a fresh consumer's `go mod tidy` to verify an external `/go.mod`
+	// checksum that the target's own pruned go.sum did not retain. Supplement
+	// only non-conflicting external `/go.mod` checksums from other tracked
+	// go.sum files in the exact same frozen commit(s); never same-repo modules
+	// and never external zip hashes.
+	for commit, tree := range seenTrees {
+		var files []string
+		for name := range tree.Files {
+			if (name == "go.sum" || strings.HasSuffix(name, "/go.sum")) && !closureSums[commit+"\x00"+name] {
+				files = append(files, name)
+			}
+		}
+		slices.Sort(files)
+		for _, name := range files {
+			b, e := blob(ctx, repo, tree.Files[name])
+			if e != nil {
+				return nil, e
+			}
+			if e = l.parse(b, func(p, v string) bool {
+				return sameRepo(p) || !strings.HasSuffix(v, "/go.mod")
+			}); e != nil {
 				return nil, e
 			}
 		}

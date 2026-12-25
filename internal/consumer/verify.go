@@ -87,7 +87,7 @@ func (s sandbox) verify(ctx context.Context, repo, dir string, source map[string
 	for _, n := range closure {
 		paths[n.mod.Path] = path.Base(n.ev.Tag)
 	}
-	trusted, e := collect(ctx, repo, closure, paths)
+	trusted, e := collect(ctx, repo, closure, paths, pol.Module)
 	if e != nil {
 		return result, e
 	}

@@ -61,14 +61,14 @@ type Report struct {
 	Batches      [][]string `json:"ordered_tag_batches"`
 }
 type options struct {
-	repo, ref, version, policy, signers, principal, base string
-	policyPath, policyRef                                string
-	stages                                               string
-	releaseTarget, releaseTitle                          string
-	targets                                              []string
-	sshConfig, notes                                     string
-	baseTargets, changes                                 []string
-	remote                                               bool
+	repo, ref, version, tag, policy, signers, principal, base string
+	policyPath, policyRef                                     string
+	stages                                                    string
+	releaseTarget, releaseTitle                               string
+	targets                                                   []string
+	sshConfig, notes                                          string
+	baseTargets, changes                                      []string
+	remote                                                    bool
 }
 type observation struct{ state, object, commit string }
 
@@ -290,6 +290,27 @@ func inspect(action string, o options) (Report, error) {
 		}
 		return r, errors.New("cannot read reviewed policy")
 	}
+	if o.tag != "" {
+		dir, v, err := plan.ParseTag(raw, o.tag)
+		if err != nil {
+			return r, err
+		}
+		if len(o.targets) != 0 || (o.version != "" && o.version != v) {
+			return r, errors.New("--tag determines target and version")
+		}
+		o.targets = []string{dir}
+		o.version = v
+	}
+	if o.version == "auto" {
+		if action != "status" {
+			return r, errors.New("--version auto is only permitted for read-only status previews")
+		}
+		resolved, err := plan.ResolveVersion(o.repo, o.ref, raw, o.version)
+		if err != nil {
+			return r, err
+		}
+		o.version = resolved
+	}
 	s, err := inventory.Read(o.repo, o.ref)
 	if err != nil {
 		return r, err
@@ -497,7 +518,8 @@ func Run(args []string, w, stderr io.Writer) error {
 	var o options
 	f.StringVar(&o.repo, "repo", ".", "Git checkout")
 	f.StringVar(&o.ref, "ref", "HEAD", "candidate revision")
-	f.StringVar(&o.version, "version", "", "canonical v-prefixed version")
+	f.StringVar(&o.version, "version", "", "canonical v-prefixed version (or auto for status)")
+	f.StringVar(&o.tag, "tag", "", "derive release target and version from a release tag name")
 	f.StringVar(&o.policy, "policy", "", "reviewed Go role policy")
 	f.StringVar(&o.policyPath, "policy-path", "", "reviewed policy file inside a frozen commit of --repo")
 	f.StringVar(&o.policyRef, "policy-ref", "", "commit holding --policy-path (default HEAD)")
@@ -516,8 +538,8 @@ func Run(args []string, w, stderr io.Writer) error {
 	if err := f.Parse(args[1:]); err != nil {
 		return err
 	}
-	if f.NArg() != 0 || o.version == "" || (o.policy == "" && o.policyPath == "") {
-		return errors.New("release preview requires --version, --policy or --policy-path, and no positional arguments")
+	if f.NArg() != 0 || (o.version == "" && o.tag == "") || (o.policy == "" && o.policyPath == "") {
+		return errors.New("release preview requires --version or --tag, --policy or --policy-path, and no positional arguments")
 	}
 	r, err := inspect(args[0], o)
 	if err != nil {

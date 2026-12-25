@@ -9,6 +9,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/fastabc/fastrelease/internal/inventory"
+	"github.com/fastabc/fastrelease/internal/plan"
 )
 
 func TestRequireExplicitTrustAndNetwork(t *testing.T) {
@@ -238,5 +241,108 @@ func TestCandidateCohortSumValidationAndBuildOnly(t *testing.T) {
 	git("commit", "-qm", "broken-export")
 	if _, e := Run(context.Background(), dir, polBuildOnly, Request{Version: "v0.1.0", TrustFixtures: true, Targets: []string{"child"}, GoBinary: bin}); e == nil {
 		t.Fatal("broken build-only target unexpectedly passed")
+	}
+}
+
+func TestMatchGoPrefetchAndSiblingGoModSums(t *testing.T) {
+	dir := t.TempDir()
+	git := func(a ...string) {
+		t.Helper()
+		c := exec.Command("git", append([]string{"-C", dir}, a...)...)
+		c.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@example.test", "GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@example.test")
+		if b, e := c.CombinedOutput(); e != nil {
+			t.Fatalf("%s: %v", b, e)
+		}
+	}
+	git("init", "-q")
+	bin := filepath.Join(runtime.GOROOT(), "bin", "go")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	goVer := strings.TrimPrefix(runtime.Version(), "go")
+	otherGo := "1.24.0"
+	if goVer == "1.24.0" {
+		otherGo = "1.23.0"
+	}
+	extHash := "h1:" + base64.StdEncoding.EncodeToString([]byte("01234567890123456789012345678901"))
+	extZipHash := "h1:" + base64.StdEncoding.EncodeToString([]byte("abcdefghijklmnopqrstuvwxyz012345"))
+	sameHash := "h1:" + base64.StdEncoding.EncodeToString([]byte("99999999999999999999999999999999"))
+	for name, data := range map[string]string{
+		"go.mod":                      "module example.net/multi\n\ngo " + goVer + "\n",
+		"lib.go":                      "package multi\nconst OK = true\n",
+		"tools/testdata/root_test.go": "package root_test\nimport(\"testing\";\"example.net/multi\")\nfunc TestOK(t *testing.T){if !multi.OK{t.Fatal()}}\n",
+		"other/go.mod":                "module example.net/multi/other\n\ngo " + otherGo + "\n",
+		"other/other.go":              "package other\nconst N = 1\n",
+		"other/go.sum":                "example.org/dep v1.0.0/go.mod " + extHash + "\nexample.org/dep v1.0.0 " + extZipHash + "\nexample.net/multi v0.1.0/go.mod " + sameHash + "\n",
+	} {
+		if e := write(filepath.Join(dir, name), []byte(data)); e != nil {
+			t.Fatal(e)
+		}
+	}
+	git("add", ".")
+	git("commit", "-qm", "init")
+
+	pol := []byte(`{"module":"example.net/multi","roles":{".":"sdk","other":"sdk"},"partial_fixtures":true,"fixtures":{".":"tools/testdata/root_test.go"},"build_only_targets":["other"]}`)
+
+	// Guardrails: --match-go cannot combine with --target; prefetch requires --network.
+	if _, err := Run(context.Background(), dir, pol, Request{Version: "v0.1.0", TrustFixtures: true, MatchGo: true, Targets: []string{"."}, GoBinary: bin}); err == nil || !strings.Contains(err.Error(), "cannot be combined") {
+		t.Fatalf("expected match-go/target conflict, got %v", err)
+	}
+	if _, err := Prefetch(context.Background(), dir, pol, PrefetchRequest{MatchGo: true, GoBinary: bin}); err == nil || !strings.Contains(err.Error(), "explicit --network") {
+		t.Fatalf("expected prefetch --network refusal, got %v", err)
+	}
+	if _, err := Prefetch(context.Background(), dir, pol, PrefetchRequest{MatchGo: true, Targets: []string{"."}, Network: true, GoBinary: bin}); err == nil || !strings.Contains(err.Error(), "cannot be combined") {
+		t.Fatalf("expected prefetch match-go/target conflict, got %v", err)
+	}
+
+	// MatchGo selects only "." (matching runtime Go) and skips "other" (different floor).
+	rep, err := Run(context.Background(), dir, pol, Request{Version: "v0.1.0", TrustFixtures: true, MatchGo: true, GoBinary: bin})
+	if err != nil || len(rep.Targets) != 1 || rep.Targets[0].Directory != "." {
+		t.Fatalf("match-go candidate: rep=%+v err=%v", rep, err)
+	}
+	// Prefetch with --match-go and --network succeeds cleanly for zero-external-dep root.
+	pre, err := Prefetch(context.Background(), dir, pol, PrefetchRequest{MatchGo: true, Network: true, GoBinary: bin})
+	if err != nil || len(pre.Targets) != 1 || pre.Targets[0] != "." || pre.Modules != 0 {
+		t.Fatalf("prefetch match-go: pre=%+v err=%v", pre, err)
+	}
+
+	// Verify collect() supplements only external /go.mod entries from sibling go.sum files
+	// in the same frozen commit (never external zips, never same-repo entries) and rejects conflicts.
+	snap, err := inventory.Read(dir, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rootMod inventory.Module
+	for _, m := range snap.Modules {
+		if m.Dir == "." {
+			rootMod = m
+		}
+	}
+	l, err := collect(context.Background(), dir, []frozen{{ev: plan.Evidence{Dir: ".", Commit: snap.Commit}, mod: rootMod, tree: snap}}, map[string]string{"example.net/multi": "v0.1.0"}, "example.net/multi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l["example.org/dep v1.0.0/go.mod"] != extHash {
+		t.Fatalf("expected sibling external /go.mod checksum, got %+v", l)
+	}
+	if l["example.org/dep v1.0.0"] != "" {
+		t.Fatalf("sibling external zip hash must not be supplemented: %+v", l)
+	}
+	if l["example.net/multi v0.1.0/go.mod"] != "" {
+		t.Fatalf("sibling same-repo hash must not be supplemented: %+v", l)
+	}
+	// Conflicting external /go.mod hash in closure vs sibling must fail closed.
+	conflictHash := "h1:" + base64.StdEncoding.EncodeToString([]byte("11111111111111111111111111111111"))
+	if e := write(filepath.Join(dir, "go.sum"), []byte("example.org/dep v1.0.0/go.mod "+conflictHash+"\n")); e != nil {
+		t.Fatal(e)
+	}
+	git("add", "go.sum")
+	git("commit", "-qm", "conflict")
+	snap2, err := inventory.Read(dir, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := collect(context.Background(), dir, []frozen{{ev: plan.Evidence{Dir: ".", Commit: snap2.Commit}, mod: rootMod, tree: snap2}}, map[string]string{"example.net/multi": "v0.1.0"}, "example.net/multi"); err == nil || !strings.Contains(err.Error(), "conflicting checksum") {
+		t.Fatalf("expected conflicting sibling checksum error, got %v", err)
 	}
 }

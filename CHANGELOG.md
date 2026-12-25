@@ -1,5 +1,24 @@
 # Changelog
 
+## [v0.1.2] - 2026-12-25
+
+### Added
+
+- Explicit external module cache warming (`prefetch --network`) reading frozen commits only, with optional `--match-go`, `--target`, and `--base` (`VERSION` or `latest`) to warm external and published baseline dependencies without fetching unpublished same-repository modules.
+- Go minimum toolchain selection across multi-floor repositories (`modules --go-floor` and `candidate` / `verify --match-go`).
+- Prospective version resolution (`--version auto`) for read-only previews and offline candidates (`plan`, `status`, `candidate`): preserves unreleased coordinated same-repository pins verbatim (keeping strict same-cohort `go.sum` verification) or derives a non-colliding `-candidate.N` version after an already-published tag; strict checks (`check --strict`) and publication previews (`tag`, `push`, `publish`) still reject `auto`.
+- Symmetric `--tag` support on `verify` and `status` / `tag` / `push` / `publish`, matching `check --tag` without requiring intermediate JSON parsing.
+- Automatic baseline and compatibility target selection on `api-check` (`--base latest` and `--version next-minor|next-patch`).
+
+### Fixed
+
+- Supplement non-conflicting external `/go.mod` checksums from sibling tracked `go.sum` files within the same frozen commit during offline consumer qualification, resolving pre-Go-1.17 transitive `/go.mod` lookups without relaxing per-module `tidy` checks, same-repository checksum checks, or external archive verification.
+
+### Scope and limitations
+
+- Actual Git tag creation, push, publication and remote workflow mutations (`--apply` for real releases) remain outside `v0.1.2`; projects keep their own release authority and native gates.
+- Native test verification in `v0.1.2` covers Linux (CI) and macOS `arm64` (local); Windows and other release archive targets are cross-built and scheduled for native validation in subsequent releases.
+
 ## [v0.1.1] - 2026-12-25
 
 ### Changed
