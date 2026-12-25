@@ -18,7 +18,8 @@ release.
 | `check` | Validate the development graph, a strict target closure (including same-repository `go.sum` integrity), or local release tags with ancestry checks. |
 | `doctor` | Report Git, the build and local Go versions, module minimums, policy source/blob, SSH signers file availability and optional `gh` discovery. |
 | `prefetch` | Explicitly warm the local Go module cache from frozen commits (`--network`, optional `--match-go` and `--base`) without fetching unpublished same-repository modules. |
-| `candidate` | Qualify frozen SDK candidates with isolated caches, committed consumer fixtures or explicit build-only targets (supports `--version auto` and `--match-go`). |
+| `candidate` | Qualify frozen SDK candidates with isolated caches, committed consumer fixtures or explicit build-only targets; optionally consume independently verified external checksum evidence. |
+| `prepare-checksums` | Preview expected canonical VCS checksums and reviewed same-repository go.sum additions for an explicit, unpublished same-commit cohort. No writes or public release proof. |
 | `verify` | Verify public downloads, SumDB, independent Git provenance and consumer checks (supports `--tag` and `--match-go`). |
 | `api-check` | Compare frozen SDK APIs, rejecting breaking changes and patch additions (supports `--base latest` and `--version next-minor\|next-patch`). |
 | `ci-evidence` | Check exact SHA, workflow attempts, jobs and steps. |
@@ -39,22 +40,22 @@ Keep each project's native release gates in place.
 
 Download a prebuilt archive and verify `SHA256SUMS` from GitHub Releases
 (`darwin`, `linux`, and `windows` for `amd64` and `arm64`), or install from
-source with Go 1.25.0 or later after the v0.1.3 tag is available:
+source with Go 1.25.0 or later after the v0.1.4 tag is available:
 
 ```sh
-GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.1.3
+GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.1.4
 ```
 
 **Pinned CI install (no Go or sudo).** The v0.1.3 source includes `get.sh`
 and the root composite action. In a reviewed v0.1.3 checkout, run this
-**Linux amd64** example using the previously verified v0.1.2 archive digest.
+**Linux amd64** example using the released v0.1.3 archive digest.
 Use a private directory you control, including its parents, not a shared
 writable directory:
 
 ```sh
 set -e
-FASTRELEASE=$(sh ./get.sh --version v0.1.2 \
-  --sha256 3bd6556b47bc4ce3c3768fa4365c1fd74d2b33b2cc6953b871e157ba3977a129 \
+FASTRELEASE=$(sh ./get.sh --version v0.1.3 \
+  --sha256 93bcff7da96ea86989b27a24d23d0e8a5a9d37a4a9256e4e7d491bf5dc3f6e6b \
   --bin-dir "$HOME/.local/bin")
 "$FASTRELEASE" version
 ```
@@ -66,7 +67,7 @@ is the absolute path. Linux/macOS need `sh`, `curl`, `tar`, and `sha256sum` or
 `shasum`; Windows uses a POSIX shell such as Git Bash and Info-ZIP `unzip`.
 
 For GitHub Actions, use the following example with the previously verified
-v0.1.2 archive. After v0.1.3 is published, select v0.1.3 and replace the digest
+v0.1.3 archive. When a newer version is published, select it and replace the digest
 with the independently reviewed digest of that release's Linux amd64 archive.
 Replace the action reference placeholder with the **full reviewed commit SHA
 of the action**. This sets `FASTRELEASE` for later steps and exposes a `path`
@@ -75,8 +76,8 @@ output; it does not change PATH or grant permissions.
 ```yaml
 - uses: fastabc/fastrelease@<FULL_COMMIT_SHA>
   with:
-    version: v0.1.2
-    sha256: 3bd6556b47bc4ce3c3768fa4365c1fd74d2b33b2cc6953b871e157ba3977a129 # Linux amd64
+    version: v0.1.3
+    sha256: 93bcff7da96ea86989b27a24d23d0e8a5a9d37a4a9256e4e7d491bf5dc3f6e6b # Linux amd64
 - run: '"$FASTRELEASE" version'
 ```
 
@@ -220,6 +221,68 @@ Go 1.26 or later; `--tool-network` enables fetching that utility only. Source
 dependencies must be available locally. Use `--base-policy` for a separately
 reviewed historical policy when fixture paths or independent module versions
 differ.
+
+### Candidate evidence and same-commit checksum preparation (v0.1.4)
+
+These commands require v0.1.4; before its release, build the reviewed source
+with `go build -o fastrelease ./cmd/fastrelease`.
+
+A frozen SDK may have a complete production `go.sum` yet an independent
+consumer can select additional public module versions or graph-only
+`/go.mod` entries because of MVS. Do not insert those into the producer's
+production ledger merely to pass a scratch consumer test. Obtain a scoped
+checksum evidence file with a trusted online step, then use it in an offline
+candidate with the same version, commit, policy, targets and Go toolchain:
+
+```sh
+# The directory must be private and the evidence file must not already exist.
+EVIDENCE_DIR=$(mktemp -d)
+./fastrelease prefetch --repo "$REPO" --policy-path tools/release-policy.json \
+  --version v0.2.0-candidate.0 --network --match-go \
+  --evidence-out "$EVIDENCE_DIR/graph.json" > "$EVIDENCE_DIR/report.json"
+# Copy evidence_sha256 from the trusted prefetch report, not from an untrusted
+# evidence file. Use the same explicit Go binary/target flags in both steps.
+./fastrelease candidate --repo "$REPO" --policy-path tools/release-policy.json \
+  --version v0.2.0-candidate.0 --match-go --trust-fixtures \
+  --evidence "$EVIDENCE_DIR/graph.json" --evidence-sha256 "$REVIEWED_EVIDENCE_SHA256"
+```
+
+The evidence is supplemental and scoped to the frozen qualification inputs.
+The trusted acquisition step uses public Go Proxy/SumDB authentication for
+additional module identities. A digest protects the handoff only if obtained
+from that trusted step independently of the file; it is not a signature or an
+attestation by itself. Keep the file and trusted digest in one private CI job
+or authenticate the artifact between jobs. The evidence does not override
+tracked checksums, authorize a private dependency, provide any same-repository
+checksum, waive tidy integrity, or qualify a public release. The original
+candidate without evidence remains strict. For an exact same-commit published
+cohort, acquire evidence against its frozen root tag (`prefetch --ref
+refs/tags/v0.2.0 --version v0.2.0 ...`), then optionally pass the same evidence
+and trusted digest to `verify --published --network`. The normal public tag,
+proxy/SumDB and independent direct-origin verification are still mandatory;
+evidence bound to a different commit/closure, including staged tag cohorts
+that do not match the frozen source, is rejected.
+
+For a policy with `same_commit: true`, if all modules already pin an explicit
+coordinated, not-yet-tagged version, use:
+
+```sh
+./fastrelease prepare-checksums --repo "$REPO" \
+  --policy-path tools/release-policy.json --version v0.2.0
+```
+
+The read-only report uses expected canonical VCS module archives in dependency
+order, including proposed upstream go.sum changes when necessary. Review
+`go_sum_additions` and the proposed file contents and hashes, apply only the
+approved additions in the source project, then commit and repeat against the
+new frozen commit. `ready: true` means no further additions are needed; it does
+not attest tests, a public tag, SumDB or publication. Run the ordinary strict
+check and exact-version candidate on that final commit. Only normal public
+verification after actual publication can establish public checksum provenance.
+If the source or policy changes, recompute the report. Existing local release tags cause a refusal, and conflicting recorded
+checksums are not silently overwritten. This offline command cannot establish
+absence of a remote tag; verify the release-channel state separately.
+
 
 CI evidence can be checked offline (see
 [sample evidence](internal/evidence/testdata/README.md)); `--github` explicitly

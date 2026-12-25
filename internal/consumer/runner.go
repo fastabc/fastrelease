@@ -25,6 +25,8 @@ import (
 type Request struct {
 	Ref, Version, GoBinary                     string
 	Targets                                    []string
+	Evidence                                   []byte
+	EvidenceSHA256                             string
 	Published, Network, TrustFixtures, MatchGo bool
 }
 type TargetResult struct {
@@ -44,20 +46,21 @@ type TargetResult struct {
 	Packages []string `json:"packages_built,omitempty"`
 }
 type Report struct {
-	GOOS         string         `json:"goos"`
-	GOARCH       string         `json:"goarch"`
-	Scope        string         `json:"scope"`
-	Version      string         `json:"version"`
-	PolicySHA256 string         `json:"policy_sha256"`
-	PolicyBlob   string         `json:"policy_blob,omitempty"`
-	Targets      []TargetResult `json:"targets"`
+	GOOS           string         `json:"goos"`
+	GOARCH         string         `json:"goarch"`
+	Scope          string         `json:"scope"`
+	Version        string         `json:"version"`
+	PolicySHA256   string         `json:"policy_sha256"`
+	PolicyBlob     string         `json:"policy_blob,omitempty"`
+	EvidenceSHA256 string         `json:"evidence_sha256,omitempty"`
+	Targets        []TargetResult `json:"targets"`
 }
 type frozen struct {
 	ev   plan.Evidence
 	mod  inventory.Module
 	tree inventory.Snapshot
 }
-type sandbox struct{ dir, gobin, cache, build, private string }
+type sandbox struct{ dir, gobin, cache, build, private, prefetchProxy string }
 type policyBits struct {
 	FixtureDirect map[string][]string `json:"fixture_direct_requires"`
 	Fixtures      map[string]string   `json:"fixtures"`
@@ -68,6 +71,9 @@ type policyBits struct {
 }
 
 func Run(ctx context.Context, repo string, raw []byte, req Request) (out Report, err error) {
+	if (len(req.Evidence) == 0) != (req.EvidenceSHA256 == "") {
+		return out, errors.New("external evidence requires both data and independent digest")
+	}
 	if !req.TrustFixtures {
 		return out, errors.New("running the committed fixture and its dependencies requires explicit trust")
 	}
@@ -126,7 +132,25 @@ func Run(ctx context.Context, repo string, raw []byte, req Request) (out Report,
 	if err != nil {
 		return out, err
 	}
-	out = Report{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, Scope: "local-file-proxy-candidate", Version: req.Version, PolicySHA256: checked.PolicySHA256, Targets: []TargetResult{}}
+	supplements := map[string]externalLedgers{}
+	if len(req.Evidence) != 0 {
+		if req.Published {
+			for _, v := range checked.Checked {
+				if v.Commit != checked.Commit {
+					return out, errors.New("published external evidence requires same-commit closure")
+				}
+			}
+		}
+		binding, err := s.evidenceBinding(ctx, checked)
+		if err != nil {
+			return out, err
+		}
+		supplements, err = decodeExternalEvidence(req.Evidence, req.EvidenceSHA256, binding, pol.Module, s.private)
+		if err != nil {
+			return out, err
+		}
+	}
+	out = Report{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, Scope: "local-file-proxy-candidate", Version: req.Version, PolicySHA256: checked.PolicySHA256, EvidenceSHA256: req.EvidenceSHA256, Targets: []TargetResult{}}
 	if req.Published {
 		out.Scope = "public-proxy-sumdb-and-direct-origin"
 	}
@@ -197,7 +221,7 @@ func Run(ctx context.Context, repo string, raw []byte, req Request) (out Report,
 		if err := visit(f); err != nil {
 			return out, err
 		}
-		result, err := s.verify(ctx, repo, targetDir, source, closure, f, req, pol, pub)
+		result, err := s.verify(ctx, repo, targetDir, source, closure, f, req, pol, pub, supplements[d])
 		if err != nil {
 			return out, fmt.Errorf("%s: %w", d, err)
 		}
@@ -264,7 +288,7 @@ func newSandbox(ctx context.Context, tmp, bin string) (sandbox, error) {
 	if runtime.GOOS == "windows" {
 		exe += ".exe"
 	}
-	s := sandbox{tmp, filepath.Join(cfg.GOROOT, "bin", exe), cfg.GOMODCACHE, filepath.Join(tmp, "build"), strings.Join([]string{cfg.GOPRIVATE, cfg.GONOPROXY, cfg.GONOSUMDB}, ",")}
+	s := sandbox{dir: tmp, gobin: filepath.Join(cfg.GOROOT, "bin", exe), cache: cfg.GOMODCACHE, build: filepath.Join(tmp, "build"), private: strings.Join([]string{cfg.GOPRIVATE, cfg.GONOPROXY, cfg.GONOSUMDB}, ",")}
 	return s, nil
 }
 

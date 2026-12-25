@@ -99,6 +99,36 @@ func (g *graph) development() error {
 	return nil
 }
 
+// ValidateReleaseManifests checks the exact publishable manifest cohort
+// before prospective checksum preparation. It intentionally does not inspect
+// go.sum or tags. This is an internal Go API, never a substitute for Check's
+// strict or published checksum and provenance gates.
+func ValidateReleaseManifests(s inventory.Snapshot, rawPolicy []byte, version string) error {
+	if version == "" {
+		return fmt.Errorf("exact release manifest validation requires a version")
+	}
+	p, err := parsePolicy(rawPolicy)
+	if err != nil {
+		return err
+	}
+	g, err := newGraph(s, p, version)
+	if err != nil {
+		return err
+	}
+	if err := g.development(); err != nil {
+		return err
+	}
+	if len(g.sdk) == 0 {
+		return fmt.Errorf("no Go release targets in policy")
+	}
+	for _, dir := range g.sdk {
+		if err := g.strict(g.byDir[dir], version); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (g *graph) strict(m inventory.Module, v string) error {
 	if m.Replaces != 0 {
 		return fmt.Errorf("%s: release manifest retains local replace", m.Dir)

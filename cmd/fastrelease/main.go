@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -10,12 +11,14 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/fastabc/fastrelease/internal/inventory"
 	"github.com/fastabc/fastrelease/internal/plan"
+	"github.com/fastabc/fastrelease/internal/prospective"
 )
 
-const releaseVersion = "v0.1.3"
+const releaseVersion = "v0.1.4"
 
 const usage = "fastrelease " + releaseVersion + ` (inspection and qualification; publication preview only)
   fastrelease version
@@ -23,10 +26,11 @@ const usage = "fastrelease " + releaseVersion + ` (inspection and qualification;
   fastrelease plan --policy FILE --version vX.Y.Z|auto [--target DIR ...]
   fastrelease check --policy FILE [--strict|--published] [--version vX.Y.Z] [--target DIR ...]
   fastrelease check --policy FILE --tag NAME
+  fastrelease prepare-checksums --policy FILE --version vX.Y.Z
   fastrelease doctor [--policy FILE] [--allowed-signers FILE]
-  fastrelease prefetch --policy FILE --network [--target DIR|all|--match-go] [--base VERSION|latest]
-  fastrelease candidate --policy FILE --version VERSION|auto [--target DIR|all|--match-go] --trust-fixtures
-  fastrelease verify --policy FILE (--version VERSION [--target DIR|all|--match-go] | --tag NAME) --published --network --trust-fixtures
+  fastrelease prefetch --policy FILE --network [--target DIR|all|--match-go] [--base VERSION|latest] [--version VERSION|auto --evidence-out FILE]
+  fastrelease candidate --policy FILE --version VERSION|auto [--target DIR|all|--match-go] --trust-fixtures [--evidence FILE --evidence-sha256 HEX]
+  fastrelease verify --policy FILE (--version VERSION [--target DIR|all|--match-go] | --tag NAME) --published --network --trust-fixtures [--evidence FILE --evidence-sha256 HEX]
   fastrelease api-check --policy FILE --base VERSION|latest --version VERSION|next-minor|next-patch --trust-source
   fastrelease ci-evidence --policy FILE --evidence FILE
   fastrelease frontend plan|tarball|dynamic --policy FILE
@@ -38,7 +42,8 @@ Policies may be supplied with --policy FILE, --policy-path PATH (from a frozen
 commit, optionally with --policy-ref REF), or both (requiring byte-for-byte
 equality). check --published reads exact local tags; verify --published
 downloads actual public SDKs only with explicit --network. Qualification
-commands use scratch directories; never mutate a source checkout. Release
+commands use scratch directories; only explicitly requested evidence output
+is written outside them. Source manifests are never modified. Release
 actions are read-only previews, not authorized Git or registry mutations.`
 
 func run(args []string, stdout, stderr io.Writer) error {
@@ -70,6 +75,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		fs.StringVar(&req.Version, "version", "", "canonical version with a v prefix (or auto for plan)")
 	}
 	switch command {
+	case "prepare-checksums":
+		// Only an explicit frozen same-commit release is supported.
 	case "plan":
 		fs.Func("target", "Go release target directory (repeatable)", func(s string) error { req.Targets = append(req.Targets, s); return nil })
 	case "modules":
@@ -102,11 +109,23 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return errors.New("unexpected positional argument")
 	}
 	hasPolicy := *policy != "" || *policyPath != ""
-	if command == "plan" && req.Version == "" {
-		return errors.New("plan requires --version")
+	if (command == "plan" || command == "prepare-checksums") && req.Version == "" {
+		return fmt.Errorf("%s requires --version", command)
 	}
-	if !hasPolicy && (command == "check" || command == "plan" || role != "" || req.Version != "") {
+	if command == "prepare-checksums" && req.Version == "auto" {
+		return errors.New("prepare-checksums requires an explicit release version")
+	}
+	if !hasPolicy && (command == "check" || command == "plan" || command == "prepare-checksums" || role != "" || req.Version != "") {
 		return errors.New("a --policy or --policy-path is required")
+	}
+	if command == "prepare-checksums" {
+		if req.Ref == "" {
+			req.Ref = "HEAD"
+		}
+		req.Ref, err = inventory.Resolve(*repo, req.Ref)
+		if err != nil {
+			return err
+		}
 	}
 	pRef := *policyRef
 	if pRef == "" && *policyPath != "" {
@@ -125,6 +144,16 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
+	if command == "prepare-checksums" {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		result, err := prospective.Prepare(ctx, *repo, raw, prospective.Request{Ref: req.Ref, Version: req.Version})
+		if err != nil {
+			return err
+		}
+		result.PolicyBlob = meta.Blob
+		return enc.Encode(result)
+	}
 	if command == "check" {
 		result, err := plan.Check(*repo, raw, req)
 		if err != nil {

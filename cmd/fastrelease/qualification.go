@@ -52,12 +52,13 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 	var req consumer.Request
 	var pre consumer.PrefetchRequest
 	var api apicheck.Request
-	var basePolicy, tag string
+	var basePolicy, tag, evidenceFile string
 	switch command {
 	case "prefetch":
 		fs.StringVar(&pre.Base, "base", "", "optional published baseline version (or latest) to prefetch for api-check")
 		fs.BoolVar(&pre.MatchGo, "match-go", false, "select SDK modules whose Go floor matches --go")
 		fs.BoolVar(&pre.Network, "network", false, "explicitly authorize downloading external module dependencies")
+		fs.StringVar(&pre.EvidenceOut, "evidence-out", "", "write external checksum evidence to a new file (requires --version)")
 	case "api-check":
 		fs.StringVar(&basePolicy, "base-policy", "", "optional separately reviewed historical policy")
 		fs.StringVar(&api.Base, "base", "", "explicit published baseline version (or latest)")
@@ -67,6 +68,10 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 	default:
 		fs.BoolVar(&req.TrustFixtures, "trust-fixtures", false, "authorize running chosen committed API fixtures")
 		fs.BoolVar(&req.MatchGo, "match-go", false, "select SDK modules whose Go floor matches --go")
+		if command == "candidate" || command == "verify" {
+			fs.StringVar(&evidenceFile, "evidence", "", "reviewed external checksum evidence file")
+			fs.StringVar(&req.EvidenceSHA256, "evidence-sha256", "", "independently trusted SHA-256 of evidence file")
+		}
 		if command == "verify" {
 			fs.BoolVar(&req.Published, "published", false, "consume exact public version tags")
 			fs.BoolVar(&req.Network, "network", false, "authorize the public Go proxy, SumDB and direct VCS provenance")
@@ -78,6 +83,12 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 	}
 	if fs.NArg() != 0 || (*policy == "" && *policyPath == "") || *timeout <= 0 {
 		return true, errors.New("require --policy or --policy-path, positive --timeout and no positional arguments")
+	}
+	if command == "prefetch" && ((*ver != "") != (pre.EvidenceOut != "")) {
+		return true, errors.New("prefetch --evidence-out and --version must be supplied together")
+	}
+	if (command == "candidate" || command == "verify") && ((evidenceFile != "") != (req.EvidenceSHA256 != "")) {
+		return true, errors.New("--evidence and --evidence-sha256 must be supplied together")
 	}
 	if command != "prefetch" && *ver == "" && tag == "" {
 		return true, errors.New("require --version (or --tag for verify)")
@@ -93,6 +104,20 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 	}
 	if tag != "" && (len(targets) > 0 || req.MatchGo) {
 		return true, errors.New("--tag cannot be combined with --target or --match-go")
+	}
+	// Freeze once before resolving a prospective version and loading policy
+	// from the default source ref. A moving HEAD must not mix inputs from
+	// different commits during evidence acquisition or consumption.
+	if command == "prefetch" || command == "candidate" {
+		requested := *ref
+		if requested == "" {
+			requested = "HEAD"
+		}
+		commit, e := inventory.Resolve(*repo, requested)
+		if e != nil {
+			return true, e
+		}
+		*ref = commit
 	}
 	pRef := *policyRef
 	if pRef == "" && *policyPath != "" {
@@ -117,6 +142,12 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 	enc.SetIndent("", "  ")
 	if command == "prefetch" {
 		pre.Ref, pre.GoBinary, pre.Targets = *ref, *goBinary, targets
+		if pre.EvidenceOut != "" {
+			pre.Version, err = plan.ResolveVersion(*repo, *ref, raw, *ver)
+			if err != nil {
+				return true, err
+			}
+		}
 		report, e := consumer.Prefetch(ctx, *repo, raw, pre)
 		if e != nil {
 			return true, e
@@ -157,6 +188,28 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 		version, err = plan.ResolveVersion(*repo, *ref, raw, version)
 		if err != nil {
 			return true, err
+		}
+	}
+	if evidenceFile != "" {
+		info, e := os.Lstat(evidenceFile)
+		if e != nil || !info.Mode().IsRegular() || info.Size() > 4<<20 {
+			return true, errors.New("evidence must be a regular file of at most 4 MiB")
+		}
+		f, e := os.Open(evidenceFile)
+		if e != nil {
+			return true, e
+		}
+		defer f.Close()
+		opened, e := f.Stat()
+		if e != nil || !os.SameFile(info, opened) {
+			return true, errors.New("evidence file changed while opening")
+		}
+		req.Evidence, err = io.ReadAll(io.LimitReader(f, (4<<20)+1))
+		if err != nil {
+			return true, err
+		}
+		if len(req.Evidence) == 0 || len(req.Evidence) > 4<<20 {
+			return true, errors.New("invalid evidence file size")
 		}
 	}
 	req.Ref, req.Version, req.GoBinary, req.Targets = *ref, version, *goBinary, targets

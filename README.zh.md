@@ -17,7 +17,8 @@ FastRelease 是面向多模块 Go 与前端仓库的只读命令行工具。它�
 | `check` | 检查完整开发依赖图、严格发布目标及其上游（含同仓 `go.sum` 完整性），或按本地标签回放并校验提交祖先关系。 |
 | `doctor` | 诊断 Git、编译与本机 Go 版本、模块最低版本、策略来源与 blob、SSH 签名者文件和可选的 `gh` 命令。 |
 | `prefetch` | 按冻结提交显式预热本地 Go 模块下载缓存（需 `--network`，支持 `--match-go` 与 `--base`），不拉取未发布的同仓模块。 |
-| `candidate` | 在隔离缓存中验证冻结 SDK 候选，支持已提交的消费者样例或显式声明的 build-only 目标（支持 `--version auto` 与 `--match-go`）。 |
+| `candidate` | 在隔离缓存中验证冻结 SDK 候选，支持已提交的消费者样例、build-only 目标及可选的独立可信外部校验和证据。 |
+| `prepare-checksums` | 只读预览未打标的同提交发布版本的规范 VCS 校验和及同仓 go.sum 新增项，不写入、不证明公开发布。 |
 | `verify` | 独立验证公开 Go 模块、SumDB、直连 Git 来源和消费者检查（支持 `--tag` 与 `--match-go`）。 |
 | `api-check` | 对比冻结 SDK API，拒绝破坏性变更和 patch 新增接口（支持 `--base latest` 与 `--version next-minor\|next-patch`）。 |
 | `ci-evidence` | 核对指定 SHA、运行尝试、任务及必需步骤。 |
@@ -37,21 +38,21 @@ FastRelease 是面向多模块 Go 与前端仓库的只读命令行工具。它�
 
 可从 GitHub Releases 下载对应平台的预编译归档并用 `SHA256SUMS` 核验
 （覆盖 `darwin`、`linux`、`windows` 的 `amd64` 与 `arm64`），也可使用
-Go 1.25.0+ 在 v0.1.3 标签发布后从源码安装：
+Go 1.25.0+ 在 v0.1.4 标签发布后从源码安装：
 
 ```sh
-GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.1.3
+GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.1.4
 ```
 
 **CI 固定版本安装（无需 Go 或 sudo）。** v0.1.3 源码包含 `get.sh` 和根目录
 复合 Action。在已审核的 v0.1.3 工作副本中，**Linux amd64** 可直接执行以下
-使用已验证 v0.1.2 归档摘要的示例命令。安装目录及其父目录应由自己控制，
+使用已验证 v0.1.3 归档摘要的示例命令。安装目录及其父目录应由自己控制，
 不要使用他人可写的共享目录：
 
 ```sh
 set -e
-FASTRELEASE=$(sh ./get.sh --version v0.1.2 \
-  --sha256 3bd6556b47bc4ce3c3768fa4365c1fd74d2b33b2cc6953b871e157ba3977a129 \
+FASTRELEASE=$(sh ./get.sh --version v0.1.3 \
+  --sha256 93bcff7da96ea86989b27a24d23d0e8a5a9d37a4a9256e4e7d491bf5dc3f6e6b \
   --bin-dir "$HOME/.local/bin")
 "$FASTRELEASE" version
 ```
@@ -61,16 +62,16 @@ FASTRELEASE=$(sh ./get.sh --version v0.1.2 \
 只有绝对路径。Linux/macOS 需要 `sh`、`curl`、`tar` 和 `sha256sum` 或
 `shasum`；Windows 需要 Git Bash 等 POSIX shell 和 Info-ZIP `unzip`。
 
-GitHub Actions 可使用下方已验证 v0.1.2 归档的示例。v0.1.3 发布后，将
-二进制版本改为 v0.1.3，并将摘要替换为独立审核后的对应 Linux amd64 归档摘要。
+GitHub Actions 可使用下方已验证 v0.1.3 归档的示例。新版本发布后，将
+二进制版本改为对应版本，并将摘要替换为独立审核后的对应 Linux amd64 归档摘要。
 将 Action 引用的占位符替换为**包含该 Action 的已审核完整提交 SHA**。后续
 步骤通过 `FASTRELEASE` 或 `path` 输出获取路径，不改 PATH、不授予发布权限：
 
 ```yaml
 - uses: fastabc/fastrelease@<FULL_COMMIT_SHA>
   with:
-    version: v0.1.2
-    sha256: 3bd6556b47bc4ce3c3768fa4365c1fd74d2b33b2cc6953b871e157ba3977a129 # Linux amd64
+    version: v0.1.3
+    sha256: 93bcff7da96ea86989b27a24d23d0e8a5a9d37a4a9256e4e7d491bf5dc3f6e6b # Linux amd64
 - run: '"$FASTRELEASE" version'
 ```
 
@@ -203,6 +204,54 @@ go build -mod=readonly -o ./fastrelease ./cmd/fastrelease
 码；隔离 Go 缓存并非执行沙箱。API 工具需要至少 Go 1.26，`--tool-network`
 只允许获取固定版本的 `apidiff`；被检查源码依赖走本地缓存。历史策略变化时
 可用 `--base-policy` 指定已审核的独立基准策略。
+
+### 候选证据与同提交校验和准备（v0.1.4）
+
+以下命令要求 v0.1.4；发布前可在已审核的源码上执行
+`go build -o fastrelease ./cmd/fastrelease`。
+
+SDK 的生产 `go.sum` 已完整时，独立消费者因 MVS 仍可能需要额外的公开模块
+版本或仅 `/go.mod` 的依赖图记录。不要为了演练通过而污染生产校验和。
+可信的联网步骤生成限定范围的证据文件，同一版本、提交、策略、目标及 Go
+工具链下，后续候选验收仍离线运行：
+
+```sh
+# 私有临时目录，证据文件必须尚不存在。
+EVIDENCE_DIR=$(mktemp -d)
+./fastrelease prefetch --repo "$REPO" --policy-path tools/release-policy.json \
+  --version v0.2.0-candidate.0 --network --match-go \
+  --evidence-out "$EVIDENCE_DIR/graph.json" > "$EVIDENCE_DIR/report.json"
+# 从可信的 prefetch 报告取得 evidence_sha256，两步骤 Go/目标参数一致。
+./fastrelease candidate --repo "$REPO" --policy-path tools/release-policy.json \
+  --version v0.2.0-candidate.0 --match-go --trust-fixtures \
+  --evidence "$EVIDENCE_DIR/graph.json" --evidence-sha256 "$REVIEWED_EVIDENCE_SHA256"
+```
+
+证据仅补充与冻结验收输入绑定的公开模块校验和；联网获取步骤通过公开
+Go Proxy/SumDB 认证额外模块身份。摘要需要由可信步骤独立提供，不能仅凭
+证据文件自身得出的摘要建立信任。建议在同一 CI 私有任务传递文件及摘要，
+跨任务传递时应额外认证制品。证据不会覆盖已跟踪校验和、放行私有依赖、
+提供同仓校验和、放宽 tidy 完整性或证明发布。原候选不提供证据时仍保持原有严格行为。同提交版本真正发布后，可使用
+`prefetch --ref refs/tags/v0.2.0 --version v0.2.0 ...` 获取绑定冻结根标签
+的证据，再将同一证据及可信摘要选择性传给 `verify --published --network`。
+真实标签、公开代理/SumDB 和独立 Git 来源验证仍必需；提交或依赖闭包不匹配
+（包括不同提交分段发布的标签集合）时拒绝使用该证据。
+
+对 `same_commit: true` 且所有模块已统一固定到尚未打标的明确版本的仓库：
+
+```sh
+./fastrelease prepare-checksums --repo "$REPO" \
+  --policy-path tools/release-policy.json --version v0.2.0
+```
+
+只读报告按依赖顺序计算规范 VCS 模块归档的预期校验和，必要时考虑上游模块
+建议新增的 go.sum 项。审核 `go_sum_additions` 及建议文件内容与摘要，仅在
+源码项目应用审核通过的新增记录，提交后对新的冻结提交重复检查。
+`ready: true` 仅表示不再需要新增记录，不代表测试、标签、SumDB 或发布已
+验证。最终提交执行原有严格检查和精确版本候选；真正发布后才能以公开验证
+确认来源。源码或策略变化后重新计算。存在本地目标标签时拒绝、不覆盖冲突
+校验和。离线命令无法证明远端标签不存在，需单独检查发布渠道状态。
+
 
 CI 证据可离线核对（参见[样例说明](internal/evidence/testdata/README.md)），
 明确使用 `--github` 时进行只读远端核对。前端 tarball 与动态资源验证需提供

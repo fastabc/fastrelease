@@ -24,24 +24,29 @@ import (
 // dependencies discovered from frozen Git commits only. Never touches the
 // source worktree or downloads unpublished same-repository modules.
 type PrefetchRequest struct {
-	Ref, Base, GoBinary string
-	Targets             []string
-	MatchGo, Network    bool
+	Ref, Base, GoBinary  string
+	Version, EvidenceOut string
+	Targets              []string
+	MatchGo, Network     bool
 }
 
 type PrefetchReport struct {
-	Scope        string   `json:"scope"`
-	Commit       string   `json:"commit"`
-	PolicySHA256 string   `json:"policy_sha256"`
-	PolicyBlob   string   `json:"policy_blob,omitempty"`
-	Go           string   `json:"go"`
-	Targets      []string `json:"targets"`
-	BaseVersion  string   `json:"base_version,omitempty"`
-	Modules      int      `json:"modules_prefetched"`
+	Scope          string   `json:"scope"`
+	Commit         string   `json:"commit"`
+	PolicySHA256   string   `json:"policy_sha256"`
+	PolicyBlob     string   `json:"policy_blob,omitempty"`
+	Go             string   `json:"go"`
+	Targets        []string `json:"targets"`
+	BaseVersion    string   `json:"base_version,omitempty"`
+	Modules        int      `json:"modules_prefetched"`
+	EvidenceSHA256 string   `json:"evidence_sha256,omitempty"`
 }
 
 func Prefetch(ctx context.Context, repo string, raw []byte, req PrefetchRequest) (PrefetchReport, error) {
 	var out PrefetchReport
+	if (req.EvidenceOut == "") != (req.Version == "") {
+		return out, errors.New("external evidence requires both exact version and evidence output")
+	}
 	if !req.Network {
 		return out, errors.New("prefetch requires explicit --network opt-in")
 	}
@@ -86,7 +91,7 @@ func Prefetch(ctx context.Context, repo string, raw []byte, req PrefetchRequest)
 	if len(targets) == 0 {
 		return out, errors.New("no Go SDK targets to prefetch")
 	}
-	checked, err := plan.Check(repo, raw, plan.Request{Ref: ref, Targets: targets})
+	checked, err := plan.Check(repo, raw, plan.Request{Ref: ref, Version: req.Version, Targets: targets})
 	if err != nil {
 		return out, err
 	}
@@ -166,14 +171,26 @@ func Prefetch(ctx context.Context, repo string, raw []byte, req PrefetchRequest)
 		}
 	}
 
+	var digest string
+	if req.EvidenceOut != "" {
+		data, err := buildEvidence(ctx, s, repo, checked, pol, trees)
+		if err != nil {
+			return out, err
+		}
+		if err = writeExternalEvidence(req.EvidenceOut, data); err != nil {
+			return out, err
+		}
+		digest = evidenceDigest(data)
+	}
 	return PrefetchReport{
-		Scope:        "external-module-cache-prefetch",
-		Commit:       checked.Commit,
-		PolicySHA256: checked.PolicySHA256,
-		Go:           gov,
-		Targets:      checked.Targets,
-		BaseVersion:  baseVer,
-		Modules:      len(prefetched),
+		EvidenceSHA256: digest,
+		Scope:          "external-module-cache-prefetch",
+		Commit:         checked.Commit,
+		PolicySHA256:   checked.PolicySHA256,
+		Go:             gov,
+		Targets:        checked.Targets,
+		BaseVersion:    baseVer,
+		Modules:        len(prefetched),
 	}, nil
 }
 
@@ -252,7 +269,7 @@ func prefetchModule(ctx context.Context, s sandbox, tmp string, idx int, root st
 	// importing this module (e.g. pre-Go-1.17 indirect modules like check.v1).
 	consDir := filepath.Join(tmp, fmt.Sprintf("consumer-%d", idx))
 	var b strings.Builder
-	fmt.Fprintf(&b, "module example.test/fastrelease-prefetch\n\ngo %s\n\nrequire %s v0.0.0\n", m.Go, m.Path)
+	fmt.Fprintf(&b, "module example.test/fastrelease-prefetch\n\ngo %s\n\nrequire %s %s\n", m.Go, m.Path, prefetchPlaceholder(m.Path))
 	allPaths := make([]string, 0, len(localDirs))
 	for p := range localDirs {
 		allPaths = append(allPaths, p)
@@ -316,6 +333,14 @@ func prefetchModule(ctx context.Context, s sandbox, tmp string, idx int, root st
 	return nil
 }
 
+func prefetchPlaceholder(p string) string {
+	_, major, ok := module.SplitPathVersion(p)
+	if ok && major != "" {
+		return module.PathMajorPrefix(major) + ".0.0"
+	}
+	return "v0.0.0"
+}
+
 func recordExternalModules(stream []byte, sameRepo func(string) bool, seen map[module.Version]bool) {
 	dec := json.NewDecoder(bytes.NewReader(stream))
 	for {
@@ -350,7 +375,7 @@ func runPrefetchGo(ctx context.Context, s sandbox, work string, args ...string) 
 	for _, kv := range os.Environ() {
 		k, v, _ := strings.Cut(kv, "=")
 		upper := strings.ToUpper(k)
-		if drop[upper] {
+		if drop[upper] || (upper == "GOPROXY" && s.prefetchProxy != "") {
 			continue
 		}
 		if upper == "GOSUMDB" {
@@ -363,6 +388,9 @@ func runPrefetchGo(ctx context.Context, s sandbox, work string, args ...string) 
 	}
 	if !hasSumDB {
 		env = append(env, "GOSUMDB=sum.golang.org")
+	}
+	if s.prefetchProxy != "" {
+		env = append(env, "GOPROXY="+s.prefetchProxy)
 	}
 	env = append(env,
 		"GOWORK=off",

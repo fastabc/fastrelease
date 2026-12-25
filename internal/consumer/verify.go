@@ -75,7 +75,7 @@ func copyFile(dst, src string) error {
 	}
 	return ce
 }
-func (s sandbox) verify(ctx context.Context, repo, dir string, source map[string]string, closure []frozen, f frozen, req Request, pol policyBits, pub map[string]artifact) (TargetResult, error) {
+func (s sandbox) verify(ctx context.Context, repo, dir string, source map[string]string, closure []frozen, f frozen, req Request, pol policyBits, pub map[string]artifact, supplemental externalLedgers) (TargetResult, error) {
 	var result TargetResult
 	work := filepath.Join(dir, "consumer")
 	cache := filepath.Join(dir, "modcache")
@@ -89,6 +89,9 @@ func (s sandbox) verify(ctx context.Context, repo, dir string, source map[string
 	}
 	trusted, e := collect(ctx, repo, closure, paths, pol.Module)
 	if e != nil {
+		return result, e
+	}
+	if e = mergeExternal(trusted, supplemental.metadata); e != nil {
 		return result, e
 	}
 	pubURI := fileURL(proxy) + "," + fileURL(filepath.Join(s.cache, "cache", "download"))
@@ -215,6 +218,9 @@ func (s sandbox) verify(ctx context.Context, repo, dir string, source map[string
 			return result, e
 		}
 	}
+	if e = mergeExternal(trusted, supplemental.fixture); e != nil {
+		return result, e
+	}
 	// Pin every real checksum *before* Go reads either proxy. Never consult a remote
 	// sum service from the fixture process, including for a newly invented import.
 	if e = write(filepath.Join(work, "go.mod"), []byte(fmt.Sprintf("module example.test/fastrelease-consumer\n\ngo %s\n\nrequire %s %s\n", f.mod.Go, f.mod.Path, paths[f.mod.Path]))); e != nil {
@@ -267,6 +273,11 @@ func (s sandbox) verify(ctx context.Context, repo, dir string, source map[string
 	for k, v := range actual {
 		if trusted[k] != v {
 			return result, fmt.Errorf("untracked external checksum %s", k)
+		}
+	}
+	for k, v := range supplemental.fixture {
+		if actual[k] != v {
+			return result, fmt.Errorf("unused fixture archive evidence %s", k)
 		}
 	}
 	data, e = os.ReadFile(filepath.Join(work, "go.mod"))

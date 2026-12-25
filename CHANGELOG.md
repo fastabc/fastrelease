@@ -1,5 +1,16 @@
 # Changelog
 
+## [v0.1.4] - 2026-12-25
+
+### Added
+
+- Explicit external dependency checksum evidence via `prefetch --network --version VERSION --evidence-out FILE` and offline `candidate --evidence FILE --evidence-sha256 SHA256`. Evidence is bound to frozen source, policy, selected targets, and toolchain; it complements consumer graph checks without modifying producer manifests. Exact same-commit published verification can also consume matching external evidence while retaining independent public and direct-origin validation.
+- Read-only `prepare-checksums --version VERSION` computes prospective canonical VCS go.sum additions in dependency order for unpublished same-commit release cohorts. Review and commit additions in the source project, then recompute; the report is not evidence of publication.
+
+### Scope and limitations
+
+- Existing strict checks and public verification remain mandatory. Evidence cannot override tracked hashes or supply same-repository checksums. No new dependencies or real release mutation commands are introduced.
+
 ## [v0.1.3] - 2026-12-25
 
 ### Added
