@@ -1,0 +1,75 @@
+# -----------------------------------------------------------------
+# .gitignore — what never goes into source control
+# -----------------------------------------------------------------
+
+# ---- OS noise ---------------------------------------------------
+.DS_Store
+
+# ---- IDE / editor -----------------------------------------------
+.idea/
+.openidea/
+.vscode/
+.omm
+*.swp
+
+# ---- AI / graph tools -------------------------------------------
+.claude/
+.superpowers/
+.code-review-graph*
+.github/copilot*.md
+.graphify-out/
+graphify-out/
+.mcp.json
+.codegraph/
+
+# ---- Tool version managers --------------------------------------
+.tool-versions
+.mailmap
+
+# ---- Environment ------------------------------------------------
+.env
+!.envrc
+
+# ---- Local overrides (not team-shared) --------------------------
+AGENTS.md
+CLAUDE.md
+CLAUDE.local.md
+.tokeignore
+
+# ---- Build outputs ----------------------------------------------
+/fastrelease
+/fastrelease.exe
+/bin/
+/dist/
+build/
+.worktrees/
+*debug_bin*
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+*.tar.gz
+coverage.*
+*.coverprofile
+profile.cov
+
+# ---- Go workspace and local tooling -----------------------------
+go.work
+go.work.sum
+.golangci-cache/
+/logs/
+/docs/graph/
+
+# ---- Local documentation, plans and reviews (never force-add) ---
+/docs/archive/
+/docs/superpowers/
+/docs/plans/
+/docs/reviews/
+
+# ---- Local test & Projects --------------------------------------
+examples/projects/
+
+*_local_test.go
