@@ -1,5 +1,19 @@
 # Changelog
 
+## [v0.1.3] - 2026-12-25
+
+### Added
+
+- Root `get.sh` installs an explicitly selected platform archive from GitHub Releases without a Go toolchain or sudo. It requires an independently pinned archive SHA-256, validates a unique release manifest entry and the downloaded bytes before executing a version check, and stages the executable for atomic replacement in a caller-controlled directory.
+- A root GitHub composite action wraps the same installer with exact version and digest inputs, exports `FASTRELEASE` and the installed `path`, and supports pinning the installer source by full Git commit SHA.
+- Offline installer regression tests cover the six OS/architecture archive mappings, failed integrity and version checks, duplicate or nonregular members, unsafe destinations, preservation of existing installs, and composite-action success/failure outputs. These tests run in both CI and release validation without downloading a release.
+- Bilingual installation guidance explains source builds, separate installer and archive pins, platform requirements, and migration from the previously published v0.1.2 archive.
+
+### Scope and limitations
+
+- The archive layout and six build targets are unchanged. Consumer repositories retain their existing release authority and native gates; FastRelease does not perform real publication mutations.
+- Linux is the native CI target and macOS arm64 is the local native validation target. Windows ZIP and other platform archive mappings are covered by offline fixtures; they do not establish native execution coverage.
+
 ## [v0.1.2] - 2026-12-25
 
 ### Added

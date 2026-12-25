@@ -67,6 +67,9 @@ jobs:
           go-version: '1.25.0'
           cache-dependency-path: go.sum
 
+      - name: Verify installer with offline release fixtures
+        run: python3 -B scripts/test_get.py
+
       - name: Verify minimum Go 1.25.0 toolchain
         run: |
           set -euo pipefail

@@ -39,15 +39,17 @@ Keep each project's native release gates in place.
 
 Download a prebuilt archive and verify `SHA256SUMS` from GitHub Releases
 (`darwin`, `linux`, and `windows` for `amd64` and `arm64`), or install from
-source with Go 1.25.0 or later:
+source with Go 1.25.0 or later after the v0.1.3 tag is available:
 
 ```sh
-GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.1.2
+GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.1.3
 ```
 
-**Pinned CI install (no Go or sudo).** In a reviewed checkout that contains
-`get.sh`, run this on **Linux amd64**. Use a private directory you control,
-including its parents, not a shared writable directory:
+**Pinned CI install (no Go or sudo).** The v0.1.3 source includes `get.sh`
+and the root composite action. In a reviewed v0.1.3 checkout, run this
+**Linux amd64** example using the previously verified v0.1.2 archive digest.
+Use a private directory you control, including its parents, not a shared
+writable directory:
 
 ```sh
 set -e
@@ -63,9 +65,12 @@ a version check and atomically replacing the executable. Its only success output
 is the absolute path. Linux/macOS need `sh`, `curl`, `tar`, and `sha256sum` or
 `shasum`; Windows uses a POSIX shell such as Git Bash and Info-ZIP `unzip`.
 
-For GitHub Actions, once the installer is published, replace the placeholder with
-the **full reviewed commit SHA of the action**. This sets `FASTRELEASE` for later
-steps and exposes a `path` output; it does not change PATH or grant permissions.
+For GitHub Actions, use the following example with the previously verified
+v0.1.2 archive. After v0.1.3 is published, select v0.1.3 and replace the digest
+with the independently reviewed digest of that release's Linux amd64 archive.
+Replace the action reference placeholder with the **full reviewed commit SHA
+of the action**. This sets `FASTRELEASE` for later steps and exposes a `path`
+output; it does not change PATH or grant permissions.
 
 ```yaml
 - uses: fastabc/fastrelease@<FULL_COMMIT_SHA>
@@ -75,15 +80,16 @@ steps and exposes a `path` output; it does not change PATH or grant permissions.
 - run: '"$FASTRELEASE" version'
 ```
 
-The existing **v0.1.2 archive** is supported; the **v0.1.2 source tag does not
-contain this installer or action**. Pin installer source and target archive
-separately. Do not fetch and execute a moving branch or derive the trusted digest
-from the same download. `go install` is a source-build alternative, not a test
+The **v0.1.3 source tag contains the installer and action**; the older
+v0.1.2 source tag does not, although its binary archive remains supported.
+Pin installer source and target archive separately. Do not fetch and execute a
+moving branch or derive the trusted digest from the same download. `go install` is a source-build alternative, not a test
 of the shipped archive. Keep each consumer's release gates unchanged.
 
-**Platform support:** `v0.1.2` runs native test suites on Linux (CI) and macOS
-`arm64` (local). Windows and other release archive platforms are cross-built;
-native validation on additional platforms is planned for subsequent releases.
+**Platform support:** The v0.1.3 release workflow runs native tests on Linux;
+local native validation is on macOS `arm64`. The installer fixture suite covers
+all six OS/CPU archive mappings. Windows and other release archive targets
+are cross-built, not natively validated by these fixtures.
 
 ### Build from source
 
