@@ -3,7 +3,6 @@ package consumer
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -14,19 +13,9 @@ import (
 
 func TestQualifyFrozenSourcesAndTidyOnly(t *testing.T) {
 	repo := t.TempDir()
-	git := func(a ...string) {
-		t.Helper()
-		c := exec.Command("git", append([]string{"-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "commit.gpgsign=false"}, a...)...)
-		if b, e := c.CombinedOutput(); e != nil {
-			t.Fatalf("%s: %v", b, e)
-		}
-	}
-	git("init", "-q")
+	git := fixtureGit(t, repo)
 	ver := strings.TrimPrefix(runtime.Version(), "go")
-	bin := filepath.Join(runtime.GOROOT(), "bin", "go")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
+	bin := testGoBinary()
 	for name, body := range map[string]string{
 		"go.mod":                      "module example.net/engine\n\ngo " + ver + "\n",
 		"engine.go":                   "package engine\nconst Version=2\n",
@@ -48,12 +37,13 @@ func TestQualifyFrozenSourcesAndTidyOnly(t *testing.T) {
 	}
 	ctx := context.Background()
 	req := Request{Ref: sha, Version: "v0.1.0", Network: true, TrustFixtures: true, GoBinary: bin}
-	q, e := Qualify(ctx, repo, p, QualifyRequest{Request: req, PolicyBlob: strings.Repeat("a", 40)})
+	req.PolicyBlob = strings.Repeat("a", 40)
+	q, e := Qualify(ctx, repo, p, QualifyRequest{Request: req})
 	if e != nil {
 		t.Fatal(e)
 	}
 	if q.Scope != "frozen-local-release-candidate-no-remote-proof" || q.TagAbsence != "local-tags-only" || q.Prefetch.Commit != sha ||
-		q.Verification.Targets[0].Tests != 1 || q.Prefetch.PolicyBlob != q.Verification.PolicyBlob ||
+		q.Verification.Targets[0].Tests != 1 || q.Prefetch.PolicyBlob != req.PolicyBlob || q.Prefetch.PolicyBlob != q.Verification.PolicyBlob ||
 		q.Prefetch.EvidenceSHA256 != q.Verification.EvidenceSHA256 ||
 		len(q.Verification.Targets[0].Sources) != 1 ||
 		q.Verification.Targets[0].Sources[0].SourceKind != "candidate" {

@@ -39,14 +39,23 @@ FastRelease 是面向多模块 Go 与前端仓库的只读命令行工具。它�
 
 ### v0.2.0 通用验收入口
 
-`modules --format github-matrix` 从冻结清单输出供 CI 消费的模块/Go 最低版本矩阵。
-`qualify --network --trust-fixtures` 在同一私有临时目录中连接 prefetch、证据摘要与候选/发布消费；
-正式候选用明确版本（禁止 auto 与工具保留的 -candidate.N 版本），`--source-mode` 只做源联测演练（不是正式资格），
-`--staged` 的已发布上游必须有真实 tag 和可信校验和，`--published` 使用实际发布标签。
+`modules --format github-matrix` 从冻结清单生成 CI 输入。按模块运行时取
+`{include: .include}`，目录键为 `module`。按 Go 最低版本分组时取
+`{include: .sdk_groups}`，每行含 `go`、`targets`。已发布矩阵指定
+`--role sdk` 时核验 SDK 及其依赖，无需等待无关的 CLI 标签。
+
+`qualify --network --trust-fixtures` 在私有临时目录内连接预取、证据与消费验证。
+源码演练可用 `--source-mode --version auto`，正式候选须指定明确版本并避开保留的
+`-candidate.N`。`--staged` 要求已发布上游具有真实标签和可信校验和。
+`--published` 指定精确版本且省略 `--ref`。选择目标时，`--match-go`、
+`--target`（含 `all`）和 `verify` 的 `--tag` 互斥。
 正式公开 GitHub 候选前后读回目标 tag 是否缺席；非 GitHub 仅能报告本地 tag 缺席，不能宣称远端已验证。
 
 ```sh
-fastrelease modules --repo . --ref "$SHA" --policy-path tools/release-policy.json --format github-matrix
+fastrelease modules --repo . --ref "$SHA" --policy-path tools/release-policy.json \
+  --format github-matrix --role sdk > matrix.json
+jq -c '{include: .include}' matrix.json
+jq -c '{include: .sdk_groups}' matrix.json
 fastrelease qualify --repo . --ref "$SHA" --policy-path tools/release-policy.json \
   --version "$VERSION" --match-go --go "$GO" --network --trust-fixtures
 ```
@@ -57,8 +66,9 @@ fastrelease qualify --repo . --ref "$SHA" --policy-path tools/release-policy.jso
 功能测试、运行器及发布权限。私有来源必须显式指定 `verify --channel private-origin`，
 使用受信签名和真实源，不能把私有验收当作公开 Proxy/SumDB 双源验证。
 SDK Release 默认裸版本，独立 CLI 保留 `(CLI)`。 CI 元数据采集仅证明 GitHub
-API 可回读的事实；GitHub 短名不能区分同名分支与 tag。严格在线 `ci-evidence --github`
-必须附独立审查并固定摘要的完整 ref 证明；旧离线证据不能自动晋升为在线认证。
+API 可回读的事实；GitHub 短名不能区分同名分支与 tag。采集结果仅为草稿。
+离线与在线检查都要求为每次运行提供由策略固定摘要的独立完整 ref 证明，
+步骤编号须为严格递增的正整数。在线检查逐项比对每个作业的完整有序步骤。
 参见[CI 证据样例](internal/evidence/testdata/README.md)。
 `publish --remote-readback --release-assets FILE --release-latest true|false`
 仅核对已审核资产列表与 GitHub API 声明的摘要/Latest，不证明已下载资产字节或授权发布。
@@ -72,6 +82,7 @@ API 可回读的事实；GitHub 短名不能区分同名分支与 tag。严格�
 
 ```sh
 fastrelease docs check --repo . --ref "$SHA" --policy-path tools/release-policy.json --version "$VERSION"
+fastrelease notes extract --repo . --ref "$SHA" --version "$VERSION" --component all --github "$REPO_URL"
 fastrelease artifacts verify --repo . --ref "$SHA" --policy-path tools/release-policy.json --version "$VERSION" --dist-dir ./dist
 fastrelease check closure --repo . --ref "$SHA" --policy-path tools/release-policy.json \
   --profile root --trust-source --go "$GO" --mod-cache "$(go env GOMODCACHE)"
@@ -145,8 +156,8 @@ macOS `arm64`。安装器离线样例覆盖全部六个系统与架构的归档�
 
 本仓库不发布任何项目策略。已审核的策略可保留在被 Git 忽略的本机目录（例如
 `examples/projects/`）并通过 `--policy` 传入，也可通过 `--policy-path`
-（可选 `--policy-ref`）直接从目标仓库的冻结提交中读取；两者同时传入时，
-内容必须逐字节一致。
+直接从目标仓库的冻结提交中读取。支持 `--policy-ref` 的 Go 模块命令可另行固定策略提交。
+两种策略同时传入时，内容必须逐字节一致。
 
 ```sh
 export GOWORK=off GOTOOLCHAIN=local
@@ -325,9 +336,12 @@ CI 证据可离线核对（参见[样例说明](internal/evidence/testdata/READM
 export GOWORK=off GOTOOLCHAIN=local
 go mod tidy -diff
 go mod verify
-test -z "$(gofmt -l cmd internal)"
+test -z "$(gofmt -l cmd internal scripts)"
 go vet -mod=readonly ./...
+go vet -mod=readonly ./scripts/release_dist.go
 go test -race -mod=readonly -count=1 ./...
+go build -mod=readonly -o ./fastrelease ./cmd/fastrelease
+python3 -B -m unittest discover -s scripts -p 'test_*.py'
 ```
 
 公开测试使用隔离的临时 Git 仓库和 `example.org` 合成策略。`examples/projects/`
@@ -336,9 +350,10 @@ go test -race -mod=readonly -count=1 ./...
 `FASTRELEASE_REQUIRE_REPLAY=1`，可将缺失策略或缺少本地仓库转为直接失败。
 
 [CI 工作流](.github/workflows/ci.yml)覆盖最低 Go 版本和项目日常工具链。
-[发布工作流](.github/workflows/release.yml)在 `v*` 标签上执行测试、构建可复
-现的多平台归档与 `SHA256SUMS` 并创建 GitHub Release。公开检出不包含本机回
-放测试。
+[发布工作流](.github/workflows/release.yml)验证六个平台归档和 `SHA256SUMS`。
+`release_dist.go build --out` 要求空目录。根版本标签触发独立重建，从标签提交的
+CHANGELOG 生成发布说明。手动运行仅演练。重试会核对元数据并下载已有资产逐字节比对，
+只给匹配的草稿补缺件，发布后再次读回全量资产。公开检出不包含本机回放测试。
 
 ## 许可证
 

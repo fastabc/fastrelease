@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -123,15 +122,7 @@ func TestExternalEvidenceEntryPoints(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("GOMODCACHE", t.TempDir())
 	t.Setenv("GOPROXY", "off")
-	git := func(a ...string) {
-		t.Helper()
-		c := exec.Command("git", append([]string{"-C", dir}, a...)...)
-		c.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@example.test", "GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@example.test")
-		if b, e := c.CombinedOutput(); e != nil {
-			t.Fatalf("%s: %v", b, e)
-		}
-	}
-	git("init", "-q")
+	git := fixtureGit(t, dir)
 	for name, data := range map[string]string{
 		"go.mod":                 "module example.net/sdk/v2\n\ngo " + strings.TrimPrefix(runtime.Version(), "go") + "\n",
 		"sdk.go":                 "package sdk\nconst Value=42\n",
@@ -144,10 +135,7 @@ func TestExternalEvidenceEntryPoints(t *testing.T) {
 	git("add", ".")
 	git("commit", "-qm", "fixture")
 	pol := []byte(`{"module":"example.net/sdk/v2","roles":{".":"sdk"},"fixtures":{".":"tools/testdata/gate.go"}}`)
-	bin := filepath.Join(runtime.GOROOT(), "bin", "go")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
+	bin := testGoBinary()
 	outPath := filepath.Join(t.TempDir(), "evidence.json")
 	const ver = "v2.0.0-candidate.0"
 	pre, err := Prefetch(ctx, dir, pol, PrefetchRequest{Version: ver, EvidenceOut: outPath, Network: true, GoBinary: bin})
@@ -206,10 +194,7 @@ func TestPublicExternalEvidenceReplay(t *testing.T) {
 	}
 	out := filepath.Join(t.TempDir(), "evidence.json")
 	ref := "refs/tags/" + version
-	bin := filepath.Join(runtime.GOROOT(), "bin", "go")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
+	bin := testGoBinary()
 	pre, err := Prefetch(context.Background(), repo, raw, PrefetchRequest{Ref: ref, Version: version, EvidenceOut: out, Network: true, Targets: []string{"."}, GoBinary: bin})
 	if err != nil {
 		t.Fatal(err)
@@ -236,10 +221,7 @@ func TestExternalEvidenceDoesNotWeakenSourceTidy(t *testing.T) {
 	dir, cache := t.TempDir(), t.TempDir()
 	t.Setenv("GOMODCACHE", cache)
 	t.Setenv("GOPROXY", "off")
-	bin := filepath.Join(runtime.GOROOT(), "bin", "go")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
+	bin := testGoBinary()
 	verGo := strings.TrimPrefix(runtime.Version(), "go")
 	dep, depVer := "example.org/dep", "v1.0.0"
 	depSrc := t.TempDir()
@@ -282,15 +264,7 @@ func TestExternalEvidenceDoesNotWeakenSourceTidy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	git := func(a ...string) {
-		t.Helper()
-		c := exec.Command("git", append([]string{"-C", dir}, a...)...)
-		c.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@example.test", "GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@example.test")
-		if b, e := c.CombinedOutput(); e != nil {
-			t.Fatalf("%s: %v", b, e)
-		}
-	}
-	git("init", "-q")
+	git := fixtureGit(t, dir)
 	for name, data := range map[string]string{
 		"go.mod":                 "module example.net/sdk\n\ngo " + verGo + "\n\nrequire " + dep + " " + depVer + "\n",
 		"sdk.go":                 "package sdk\nimport \"example.org/dep\"\nconst Value=dep.Value\n",

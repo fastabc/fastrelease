@@ -177,14 +177,7 @@ func Run(ctx context.Context, repo string, raw []byte, req Request) (Report, err
 		basePolicy = req.BasePolicy
 		allowExtraBaseRoles = false
 	}
-	baseline, e := plan.Check(repo, basePolicy, plan.Request{
-		Published:             true,
-		Version:               req.Base,
-		Targets:               req.Targets,
-		AllowLegacySums:       true,
-		AllowNewTargets:       true,
-		AllowExtraPolicyRoles: allowExtraBaseRoles,
-	})
+	baseline, e := plan.CheckBaseline(repo, basePolicy, req.Base, req.Targets, allowExtraBaseRoles)
 	if e != nil {
 		return out, e
 	}
@@ -535,7 +528,7 @@ func Run(ctx context.Context, repo string, raw []byte, req Request) (Report, err
 			return root, nil
 		}
 		root := filepath.Join(tmp, prefix+"-"+commit)
-		if err := consumer.Materialize(ctx, repo, root, snapshots[commit]); err != nil {
+		if err := inventory.Materialize(ctx, repo, root, snapshots[commit]); err != nil {
 			return "", err
 		}
 		roots[commit] = root

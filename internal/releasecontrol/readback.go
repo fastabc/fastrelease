@@ -1,17 +1,14 @@
 package releasecontrol
 
 import (
-	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path"
 	"regexp"
 	"strings"
-	"time"
 
 	"golang.org/x/mod/semver"
 )
@@ -140,17 +137,4 @@ func metadataStatus(info releaseInfo, tag, title, version, digest string) string
 		return "notes_conflict"
 	}
 	return "metadata_and_notes_match"
-}
-
-func checkRelease(client *http.Client, url, tag, title, version, digest string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-	defer cancel()
-	var info releaseInfo
-	if err := readGitHubURL(ctx, client, url, &info); err != nil {
-		if errors.Is(err, errNotFound) {
-			return "no_public_release_visible"
-		}
-		return "unknown"
-	}
-	return metadataStatus(info, tag, title, version, digest)
 }

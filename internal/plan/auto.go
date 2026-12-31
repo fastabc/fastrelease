@@ -16,7 +16,7 @@ func (p policy) parseTag(tag string) (string, string, error) {
 	if i := strings.LastIndexByte(tag, '/'); i >= 0 {
 		dir, v = tag[:i], tag[i+1:]
 	}
-	if releaseVersion(v) != nil || !publishable(p.Roles[dir]) || path.Join(dir, v) != tag || (p.Versions[dir] != "" && p.Versions[dir] != v) {
+	if releaseVersion(v) != nil || !PublishableRole(p.Roles[dir]) || path.Join(dir, v) != tag || (p.Versions[dir] != "" && p.Versions[dir] != v) {
 		return "", "", fmt.Errorf("unknown or invalid SDK tag %q", tag)
 	}
 	return dir, v, nil
@@ -75,7 +75,7 @@ func ResolveVersion(repo, ref string, raw []byte, version string) (string, error
 	pins := map[string]bool{}
 	anyReplace := false
 	for _, m := range g.Modules {
-		if !publishable(m.Role) {
+		if !PublishableRole(m.Role) {
 			continue
 		}
 		if m.Replaces > 0 {

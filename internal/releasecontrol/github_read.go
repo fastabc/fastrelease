@@ -1,7 +1,6 @@
 package releasecontrol
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,25 +8,15 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"os/exec"
 	"slices"
 	"strings"
-)
 
-const maxGitHubResponse = 4 << 20
+	"github.com/fastabc/fastrelease/internal/githubapi"
+)
 
 var errNotFound = errors.New("not publicly visible")
 
 type githubGet func(context.Context, string, any) error
-
-func readJSONResponse(b []byte, dst any) error {
-	d := json.NewDecoder(bytes.NewReader(b))
-	if err := d.Decode(dst); err != nil || d.Decode(new(any)) != io.EOF {
-		return errors.New("invalid GitHub response")
-	}
-	return nil
-}
 
 func publicGet(client *http.Client) githubGet {
 	return func(ctx context.Context, endpoint string, dst any) error {
@@ -52,34 +41,11 @@ func readGitHubURL(ctx context.Context, client *http.Client, endpoint string, ds
 	if resp.StatusCode != http.StatusOK {
 		return errors.New("GitHub readback unavailable")
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, maxGitHubResponse+1))
-	if err != nil || len(b) > maxGitHubResponse {
+	b, err := io.ReadAll(io.LimitReader(resp.Body, githubapi.MaxResponse+1))
+	if err != nil || len(b) > githubapi.MaxResponse {
 		return errors.New("GitHub response exceeds bounds or cannot be read")
 	}
-	return readJSONResponse(b, dst)
-}
-
-type boundedResponse struct{ buf bytes.Buffer }
-
-func (w *boundedResponse) Write(p []byte) (int, error) {
-	if len(p) > maxGitHubResponse-w.buf.Len() {
-		return 0, errors.New("GitHub response exceeds bounds")
-	}
-	return w.buf.Write(p)
-}
-
-// The authenticated provider is opt-in. It uses only GET requests to the
-// fixed GitHub host and never executes target checkout scripts or exposes
-// credentials to qualification children. An authenticated 404 is ambiguous.
-func authenticatedGet(ctx context.Context, endpoint string, dst any) error {
-	cmd := exec.CommandContext(ctx, "gh", "api", "--hostname", "github.com", "--method", "GET", endpoint)
-	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1")
-	var w boundedResponse
-	cmd.Stdout = &w
-	if err := cmd.Run(); err != nil {
-		return errors.New("authenticated GitHub readback unavailable")
-	}
-	return readJSONResponse(w.buf.Bytes(), dst)
+	return json.Unmarshal(b, dst)
 }
 
 type gitObject struct {

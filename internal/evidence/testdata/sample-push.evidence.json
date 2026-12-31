@@ -27,7 +27,8 @@
             {
               "name": "Check contracts and module manifests",
               "status": "completed",
-              "conclusion": "success"
+              "conclusion": "success",
+              "number": 1
             }
           ],
           "checkouts": [
@@ -48,17 +49,20 @@
             {
               "name": "Verify root dependency purity and no reverse deps",
               "status": "completed",
-              "conclusion": "success"
+              "conclusion": "success",
+              "number": 1
             },
             {
               "name": "Locate MinGW GCC for Windows race detector",
               "status": "completed",
-              "conclusion": "success"
+              "conclusion": "success",
+              "number": 2
             },
             {
               "name": "Vet and race-test root + all submodules",
               "status": "completed",
-              "conclusion": "success"
+              "conclusion": "success",
+              "number": 3
             }
           ],
           "checkouts": [
@@ -79,7 +83,8 @@
             {
               "name": "Verify tooling and frozen independent candidate source",
               "status": "completed",
-              "conclusion": "success"
+              "conclusion": "success",
+              "number": 1
             }
           ],
           "checkouts": [
@@ -100,17 +105,20 @@
             {
               "name": "Verify root dependency purity and no reverse deps",
               "status": "completed",
-              "conclusion": "success"
+              "conclusion": "success",
+              "number": 1
             },
             {
               "name": "Locate MinGW GCC for Windows race detector",
               "status": "completed",
-              "conclusion": "success"
+              "conclusion": "success",
+              "number": 2
             },
             {
               "name": "Vet and race-test root + all submodules",
               "status": "completed",
-              "conclusion": "success"
+              "conclusion": "success",
+              "number": 3
             }
           ],
           "checkouts": [
@@ -131,12 +139,14 @@
             {
               "name": "Verify root dependency purity and no reverse deps",
               "status": "completed",
-              "conclusion": "success"
+              "conclusion": "success",
+              "number": 1
             },
             {
               "name": "Vet and race-test root + all submodules",
               "status": "completed",
-              "conclusion": "success"
+              "conclusion": "success",
+              "number": 2
             }
           ],
           "checkouts": [
@@ -157,12 +167,14 @@
             {
               "name": "Verify root dependency purity and no reverse deps",
               "status": "completed",
-              "conclusion": "success"
+              "conclusion": "success",
+              "number": 1
             },
             {
               "name": "Vet and race-test root + all submodules",
               "status": "completed",
-              "conclusion": "success"
+              "conclusion": "success",
+              "number": 2
             }
           ],
           "checkouts": [
@@ -183,12 +195,14 @@
             {
               "name": "Require live Redis coordinator conformance suite",
               "status": "completed",
-              "conclusion": "success"
+              "conclusion": "success",
+              "number": 1
             },
             {
               "name": "Require live PostgreSQL and MySQL conformance suites",
               "status": "completed",
-              "conclusion": "success"
+              "conclusion": "success",
+              "number": 2
             }
           ],
           "checkouts": [
@@ -209,12 +223,14 @@
             {
               "name": "Verify root dependency purity and no reverse deps",
               "status": "completed",
-              "conclusion": "success"
+              "conclusion": "success",
+              "number": 1
             },
             {
               "name": "Vet and race-test root + all submodules",
               "status": "completed",
-              "conclusion": "success"
+              "conclusion": "success",
+              "number": 2
             }
           ],
           "checkouts": [
@@ -235,17 +251,20 @@
             {
               "name": "Verify root dependency purity and no reverse deps",
               "status": "completed",
-              "conclusion": "success"
+              "conclusion": "success",
+              "number": 1
             },
             {
               "name": "Vet and race-test root + all submodules",
               "status": "completed",
-              "conclusion": "success"
+              "conclusion": "success",
+              "number": 2
             },
             {
               "name": "Verify native Identity wire contract and OpenAPI",
               "status": "completed",
-              "conclusion": "success"
+              "conclusion": "success",
+              "number": 3
             }
           ],
           "checkouts": [
@@ -255,7 +274,17 @@
             }
           ]
         }
-      ]
+      ],
+      "ref_proof": "supplied-full-ref-attestation",
+      "ref_attestation": {
+        "repository": "example/sdk",
+        "run_id": 1000000001,
+        "attempt": 1,
+        "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+        "ref": "refs/heads/master",
+        "workflow": ".github/workflows/ci.yml",
+        "event": "push"
+      }
     }
   ]
 }

@@ -228,18 +228,9 @@ func buildEvidence(ctx context.Context, s sandbox, repo string, checked plan.Rep
 		return nil, err
 	}
 	out := externalEvidence{Schema: 1, Scope: "public-sumdb-external-consumer-evidence", Binding: bind, Entries: []externalEntry{}}
-	byPath := map[string]frozen{}
-	for _, ev := range checked.Checked {
-		tree, ok := snapshots[ev.Commit]
-		if !ok {
-			return nil, errors.New("missing evidence snapshot")
-		}
-		for _, m := range tree.Modules {
-			if m.Dir == ev.Dir {
-				byPath[m.Path] = frozen{ev: ev, mod: m, tree: tree}
-				break
-			}
-		}
+	modules, err := indexCohort(checked, snapshots)
+	if err != nil {
+		return nil, err
 	}
 	proofDir := filepath.Join(s.dir, "external-proof")
 	if err = write(filepath.Join(proofDir, "go.mod"), []byte("module example.test/fastrelease-evidence\n\ngo 1.25.0\n")); err != nil {
@@ -260,40 +251,14 @@ func buildEvidence(ctx context.Context, s sandbox, repo string, checked plan.Rep
 	verified := map[module.Version]artifact{}
 	hints := evidenceRouteHints{}
 	for i, d := range bind.Targets {
-		var f frozen
-		for _, v := range byPath {
-			if v.mod.Dir == d {
-				f = v
-				break
-			}
-		}
-		if f.mod.Path == "" {
-			return nil, errors.New("missing evidence target")
-		}
-		var closure []frozen
-		seen := map[string]bool{}
-		paths := map[string]string{}
-		var visit func(frozen) error
-		visit = func(n frozen) error {
-			if seen[n.mod.Path] {
-				return nil
-			}
-			seen[n.mod.Path] = true
-			for p := range n.mod.Requires {
-				v, ok := byPath[p]
-				if !ok {
-					return errors.New("missing evidence closure")
-				}
-				if err := visit(v); err != nil {
-					return err
-				}
-			}
-			paths[n.mod.Path] = filepath.Base(n.ev.Tag)
-			closure = append(closure, n)
-			return nil
-		}
-		if err = visit(f); err != nil {
+		closure, err := modules.closure(d)
+		if err != nil {
 			return nil, err
+		}
+		f := modules.byDir[d]
+		paths := map[string]string{}
+		for _, n := range closure {
+			paths[n.mod.Path] = filepath.Base(n.ev.Tag)
 		}
 		tracked, err := collect(ctx, repo, closure, paths, pol.Module)
 		if err != nil {
@@ -303,7 +268,7 @@ func buildEvidence(ctx context.Context, s sandbox, repo string, checked plan.Rep
 		// target so even transient versions (not retained by final MVS) are visible.
 		tmp := filepath.Join(s.dir, fmt.Sprintf("evidence-discover-%d", i))
 		src := filepath.Join(tmp, "src")
-		if err = Materialize(ctx, repo, src, f.tree); err != nil {
+		if err = inventory.Materialize(ctx, repo, src, f.tree); err != nil {
 			return nil, err
 		}
 		// Keep every known same-repository module local during discovery;
@@ -318,7 +283,7 @@ func buildEvidence(ctx context.Context, s sandbox, repo string, checked plan.Rep
 			root := materialized[n.ev.Commit]
 			if root == "" {
 				root = filepath.Join(tmp, "src-"+n.ev.Commit)
-				if err = Materialize(ctx, repo, root, n.tree); err != nil {
+				if err = inventory.Materialize(ctx, repo, root, n.tree); err != nil {
 					return nil, err
 				}
 				materialized[n.ev.Commit] = root
@@ -328,7 +293,7 @@ func buildEvidence(ctx context.Context, s sandbox, repo string, checked plan.Rep
 		discovery := s
 		discovery.cache = filepath.Join(tmp, "cache")
 		discovery.prefetchProxy = discoveryProxy
-		if err = prefetchModule(ctx, discovery, tmp, 1, src, f.mod, f.ev.Fixture, repo, localDirs, true, false, func(p string) bool { return isSameRepo(pol.Module, p) }, map[module.Version]bool{}); err != nil {
+		if err = prefetchModule(ctx, discovery, tmp, 1, src, f.mod, f.ev.Fixture, repo, localDirs, false, func(p string) bool { return isSameRepo(pol.Module, p) }, map[module.Version]bool{}); err != nil {
 			return nil, fmt.Errorf("%s evidence discovery: %w", d, err)
 		}
 		mods, err := discoveredMetadata(discovery.cache, pol.Module)

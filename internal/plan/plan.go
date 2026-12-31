@@ -39,24 +39,16 @@ type Plan struct {
 
 type graph struct {
 	inventory.Snapshot
-	policy policy
-	byDir  map[string]inventory.Module
-	byPath map[string]string
-	deps   map[string][]string
-	sdk    []string
-	depth  map[string]int
+	policy      policy
+	byDir       map[string]inventory.Module
+	byPath      map[string]string
+	deps        map[string][]string
+	publishable []string
+	depth       map[string]int
 }
 
 func Describe(s inventory.Snapshot, raw []byte, v string) (inventory.Snapshot, error) {
-	p, err := parsePolicy(raw)
-	if err != nil {
-		return inventory.Snapshot{}, err
-	}
-	g, err := newGraph(s, p, v)
-	if err != nil {
-		return inventory.Snapshot{}, err
-	}
-	return g.Snapshot, nil
+	return DescribeBaseline(s, raw, v, false)
 }
 
 // DescribeBaseline classifies a historical snapshot for API comparison. When
@@ -106,8 +98,8 @@ func newGraphWithOptions(s inventory.Snapshot, p policy, v string, allowExtraRol
 		if len(m.Unresolved) > 0 {
 			return nil, fmt.Errorf("%s: unknown module under root: %s", m.Dir, m.Unresolved[0])
 		}
-		if publishable(m.Role) {
-			g.sdk = append(g.sdk, m.Dir)
+		if PublishableRole(m.Role) {
+			g.publishable = append(g.publishable, m.Dir)
 			if v != "" {
 				targetVersion := p.targetVersion(m.Dir, v)
 				if err := module.Check(m.Path, targetVersion); err != nil {
@@ -125,7 +117,7 @@ func newGraphWithOptions(s inventory.Snapshot, p policy, v string, allowExtraRol
 			if !ok {
 				return nil, fmt.Errorf("%s: unknown module %s", m.Dir, name)
 			}
-			if publishable(m.Role) && !publishable(p.Roles[dir]) {
+			if PublishableRole(m.Role) && !PublishableRole(p.Roles[dir]) {
 				return nil, fmt.Errorf("%s: %s requires excluded %s module %s", m.Dir, m.Role, p.Roles[dir], dir)
 			}
 			if m.Role == "sdk" && p.Roles[dir] == "cli" {
@@ -228,7 +220,7 @@ func BuildSelected(s inventory.Snapshot, raw []byte, v string, targets []string)
 		return Plan{}, err
 	}
 	if len(targets) == 0 {
-		targets = g.sdk
+		targets = g.publishable
 	}
 	targets = slices.Clone(targets)
 	slices.Sort(targets)
@@ -236,7 +228,7 @@ func BuildSelected(s inventory.Snapshot, raw []byte, v string, targets []string)
 		return Plan{}, errors.New("duplicate release target")
 	}
 	for _, dir := range targets {
-		if !publishable(p.Roles[dir]) {
+		if !PublishableRole(p.Roles[dir]) {
 			return Plan{}, fmt.Errorf("%s: not a Go release target", dir)
 		}
 	}

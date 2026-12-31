@@ -45,6 +45,18 @@ type Matrix struct {
 	Scope         string        `json:"scope"`
 }
 
+// ValidateFilter keeps text, JSON and matrix selectors consistent.
+func ValidateFilter(role, floor string) error {
+	if role != "" && !validRole(role) {
+		return errors.New("unknown --role")
+	}
+	v := strings.TrimPrefix(floor, "go")
+	if floor != "" && (strings.ContainsAny(v, "abcdefghijklmnopqrstuvwxyz") || !version.IsValid(Floor(v))) {
+		return errors.New("invalid Go floor")
+	}
+	return nil
+}
+
 // GitHubMatrix computes stable JSON arrays usable by fromJSON. It does not
 // infer OS/runner, services, permissions, or extra policy-unrelated toolchains.
 func GitHubMatrix(repo string, raw []byte, req MatrixRequest) (Matrix, error) {
@@ -53,11 +65,8 @@ func GitHubMatrix(repo string, raw []byte, req MatrixRequest) (Matrix, error) {
 	if err != nil {
 		return out, err
 	}
-	if req.Role != "" && !validRole(req.Role) {
-		return out, errors.New("unknown role")
-	}
-	if req.GoFloor != "" && !version.IsValid(Floor(strings.TrimPrefix(req.GoFloor, "go"))) {
-		return out, errors.New("invalid Go floor")
+	if err := ValidateFilter(req.Role, req.GoFloor); err != nil {
+		return out, err
 	}
 	if len(slices.Compact(slices.Sorted(slices.Values(req.Targets)))) != len(req.Targets) {
 		return out, errors.New("duplicate matrix target")
@@ -68,6 +77,22 @@ func GitHubMatrix(repo string, raw []byte, req MatrixRequest) (Matrix, error) {
 	out.PolicySHA256 = p.digest
 	var rows []MatrixRow
 	if req.Published || req.Staged {
+		// Select roles before resolving tags. An SDK-only matrix may run
+		// before the separately released CLI has a tag.
+		if req.Role != "" && len(req.Targets) == 0 {
+			if !PublishableRole(req.Role) {
+				return out, errors.New("release matrix requires SDK or CLI role")
+			}
+			for dir, role := range p.Roles {
+				if role == req.Role {
+					req.Targets = append(req.Targets, dir)
+				}
+			}
+			if len(req.Targets) == 0 {
+				return out, fmt.Errorf("no %s targets in release policy", req.Role)
+			}
+			slices.Sort(req.Targets)
+		}
 		checked, err := Check(repo, raw, Request{Ref: req.Ref, Version: req.Version, Published: req.Published, Staged: req.Staged, Targets: req.Targets})
 		if err != nil {
 			return out, err
@@ -163,13 +188,15 @@ func GitHubMatrix(repo string, raw []byte, req MatrixRequest) (Matrix, error) {
 	for g := range groups {
 		out.SDKFloors = append(out.SDKFloors, g)
 	}
-	slices.Sort(out.SDKFloors)
+	slices.SortFunc(out.SDKFloors, compareFloors)
 	for _, g := range out.SDKFloors {
 		out.SDKGroups = append(out.SDKGroups, MatrixGroup{g, groups[g]})
 	}
-	slices.Sort(out.NativeFloors)
+	slices.SortFunc(out.NativeFloors, compareFloors)
 	out.NativeFloors = slices.Compact(out.NativeFloors)
-	slices.Sort(out.MinimumFloors)
+	slices.SortFunc(out.MinimumFloors, compareFloors)
 	out.MinimumFloors = slices.Compact(out.MinimumFloors)
 	return out, nil
 }
+
+func compareFloors(a, b string) int { return version.Compare("go"+a, "go"+b) }

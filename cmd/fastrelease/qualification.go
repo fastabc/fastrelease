@@ -122,11 +122,11 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 			fs.BoolVar(&sourceMode, "source-mode", false, "source rehearsal only; does not establish formal release qualification")
 		}
 	}
-	if err := fs.Parse(parseArgs); err != nil {
+	if err := parseFlags(fs, parseArgs); err != nil {
 		return true, err
 	}
-	if fs.NArg() != 0 || (*policy == "" && *policyPath == "") || *timeout <= 0 {
-		return true, errors.New("require --policy or --policy-path, positive --timeout and no positional arguments")
+	if (*policy == "" && *policyPath == "") || *timeout <= 0 {
+		return true, errors.New("require --policy or --policy-path, positive --timeout")
 	}
 	if command == "prefetch" && ((*ver != "") != (pre.EvidenceOut != "")) {
 		return true, errors.New("prefetch --evidence-out and --version must be supplied together")
@@ -136,6 +136,12 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 	}
 	if command != "prefetch" && *ver == "" && tag == "" {
 		return true, errors.New("require --version (or --tag for verify)")
+	}
+	if tag != "" && (len(targets) > 0 || req.MatchGo) {
+		return true, errors.New("--tag cannot be combined with --target or --match-go")
+	}
+	if len(targets) > 0 && (pre.MatchGo || req.MatchGo) {
+		return true, errors.New("--match-go cannot be combined with --target")
 	}
 	if slices.Contains(targets, "all") {
 		if len(targets) != 1 {
@@ -167,16 +173,16 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 			return true, errors.New("unknown verification channel")
 		}
 	}
+	if req.Published && *ref != "" {
+		return true, errors.New("--published resolves exact local tags and cannot take --ref")
+	}
 	if command == "verify" && !req.Published {
 		return true, errors.New("verify requires --published; local candidate uses candidate")
-	}
-	if tag != "" && (len(targets) > 0 || req.MatchGo) {
-		return true, errors.New("--tag cannot be combined with --target or --match-go")
 	}
 	// Freeze once before resolving a prospective version and loading policy
 	// from the default source ref. A moving HEAD must not mix inputs from
 	// different commits during evidence acquisition or consumption.
-	if command == "prefetch" || command == "candidate" || command == "tidy" || (command == "qualify" && !req.Published) {
+	if !req.Published {
 		requested := *ref
 		if requested == "" {
 			requested = "HEAD"
@@ -208,19 +214,15 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 	defer cancel()
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
+	req.Ref, req.Version, req.GoBinary, req.Targets, req.PolicyBlob = *ref, *ver, *goBinary, targets, meta.Blob
 	if command == "qualify" {
-		req.Ref, req.Version, req.GoBinary, req.Targets = *ref, *ver, *goBinary, targets
-		req.PolicyBlob = meta.Blob
-		report, e := consumer.Qualify(ctx, *repo, raw, consumer.QualifyRequest{Request: req, PolicyBlob: meta.Blob, SourceMode: sourceMode})
+		report, e := consumer.Qualify(ctx, *repo, raw, consumer.QualifyRequest{Request: req, SourceMode: sourceMode})
 		if e != nil {
 			return true, e
 		}
 		return true, enc.Encode(report)
 	}
 	if command == "tidy" {
-		req.Ref, req.Version, req.GoBinary, req.Targets = *ref, *ver, *goBinary, targets
-		req.Formal = true
-		req.PolicyBlob = meta.Blob
 		report, e := consumer.CheckTidy(ctx, *repo, raw, req)
 		if e != nil {
 			return true, e
@@ -240,14 +242,16 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 		if e != nil {
 			return true, e
 		}
-		report.PolicyBlob = meta.Blob
 		return true, enc.Encode(report)
 	}
 	if command == "api-check" {
 		if basePolicy != "" {
-			api.BasePolicy, err = os.ReadFile(basePolicy)
+			api.BasePolicy, _, err = inventory.LoadPolicy(*repo, basePolicy, "", "")
 			if err != nil {
 				return true, err
+			}
+			if len(api.BasePolicy) == 0 {
+				return true, errors.New("empty --base-policy")
 			}
 		}
 		api.Ref, api.Version, api.GoBinary, api.Targets = *ref, *ver, *goBinary, targets
@@ -291,13 +295,11 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 			return true, err
 		}
 	}
-	req.Ref, req.Version, req.GoBinary, req.Targets = *ref, version, *goBinary, targets
-	req.PolicyBlob = meta.Blob
+	req.Version, req.Targets = version, targets
 	report, e := consumer.Run(ctx, *repo, raw, req)
 	if e != nil {
 		return true, e
 	}
-	report.PolicyBlob = meta.Blob
 	return true, enc.Encode(report)
 }
 

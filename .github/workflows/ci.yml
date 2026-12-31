@@ -22,15 +22,16 @@ jobs:
         with:
           go-version: ${{ matrix.go }}
           cache-dependency-path: go.sum
-      - name: Verify installer with offline release fixtures
+      - name: Verify installer and release retries offline
         if: matrix.go == '1.25.0'
-        run: python3 -B scripts/test_get.py
+        run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
       - name: Verify module metadata and source
         run: |
           go mod tidy -diff
           go mod verify
-          test -z "$(gofmt -l cmd internal)"
+          test -z "$(gofmt -l cmd internal scripts)"
           go vet -mod=readonly ./...
+          go vet -mod=readonly ./scripts/release_dist.go
           go test -mod=readonly -race -count=1 ./...
           go build -mod=readonly -o "$RUNNER_TEMP/fastrelease" ./cmd/fastrelease
           "$RUNNER_TEMP/fastrelease" modules --repo . --ref "$GITHUB_SHA"

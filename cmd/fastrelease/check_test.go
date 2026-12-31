@@ -341,6 +341,9 @@ func TestCLIAutoVersionGoFloorAndTagGuardrails(t *testing.T) {
 	p.write("integration/go.mod", "module example.org/lib/integration\ngo 1.26.0\nrequire (\n\texample.org/lib v0.2.0\n\texample.org/lib/adapter v0.0.0\n)\nreplace (\n\texample.org/lib => ..\n\texample.org/lib/adapter => ../adapter\n)\n")
 	p.snapshot()
 
+	for _, format := range []string{"json", "dirs", "github-matrix"} {
+		p.invoke("invalid Go floor", "modules", "--format", format, "--go-floor", "goX")
+	}
 	// modules --go-floor filters by declared Go minimum.
 	dirs125 := strings.TrimSpace(p.invoke("", "modules", "--role", "sdk", "--go-floor", "1.25.0", "--format", "dirs"))
 	if dirs125 != "." {

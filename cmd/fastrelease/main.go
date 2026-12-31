@@ -1,4 +1,4 @@
-// Command fastrelease inspects committed Go and package.json manifests offline.
+// Command fastrelease inspects committed Go and package.json manifests and qualifies releases.
 package main
 
 import (
@@ -22,7 +22,7 @@ const releaseVersion = "v0.2.0"
 
 const usage = "fastrelease " + releaseVersion + ` (inspection and qualification; publication preview only)
   fastrelease version
-  fastrelease modules [--policy FILE] [--version vX.Y.Z] [--role sdk|cli|app|example|benchmark|test] [--go-floor 1.25.5] [--format json|dirs|github-matrix] [--published --version VERSION]
+  fastrelease modules [--policy FILE] [--version vX.Y.Z] [--role sdk|cli|app|example|benchmark|test] [--go-floor 1.25.5] [--format json|dirs|github-matrix] [--published|--staged] [--target DIR ...]
   fastrelease plan --policy FILE --version vX.Y.Z|auto [--target DIR ...]
   fastrelease check --policy FILE [--strict|--published|--staged] [--version vX.Y.Z] [--target DIR ...]
   fastrelease check --policy FILE --tag NAME
@@ -32,27 +32,51 @@ const usage = "fastrelease " + releaseVersion + ` (inspection and qualification;
   fastrelease candidate --policy FILE --version VERSION|auto [--target DIR|all|--match-go] --trust-fixtures [--evidence FILE --evidence-sha256 HEX]
   fastrelease verify --policy FILE (--version VERSION [--target DIR|all|--match-go] | --tag NAME) --published --network --trust-fixtures [--evidence FILE --evidence-sha256 HEX] [--channel private-origin --private-repository OWNER/REPO --source-commit SHA --allowed-signers FILE --principal ID]
   fastrelease api-check --policy FILE --base VERSION|latest --version VERSION|next-minor|next-patch --trust-source [--jobs N] [--skip-pin-only] [--reviewed-report FILE --reviewed-report-sha256 HEX]
-  fastrelease qualify --policy FILE --ref SHA --version VERSION|auto --network --trust-fixtures [--published|--staged|--source-mode]
+  fastrelease qualify --policy FILE --version VERSION --network --trust-fixtures [--published|--staged|--source-mode] [--match-go|--target DIR ...]
   fastrelease tidy check --policy FILE --ref SHA --version VERSION --trust-source [--staged --network]
-  fastrelease ci-evidence --policy FILE --evidence FILE
+  fastrelease ci-evidence --policy FILE --evidence FILE [--github]
   fastrelease ci-evidence collect --policy FILE --github
-  fastrelease artifacts plan|verify --policy FILE --version VERSION
+  fastrelease artifacts plan|verify --policy FILE --version VERSION [--dist-dir DIR for verify]
   fastrelease docs check --policy FILE --version VERSION
   fastrelease notes extract --repo DIR --ref REF --version VERSION --component sdk|cli|all
-  fastrelease check imports|closure --policy FILE
+  fastrelease check imports [--policy FILE] [--tests]
+  fastrelease check closure --policy FILE --profile NAME --trust-source [--mod-cache DIR]
   fastrelease assert-tests --policy FILE --profile NAME --input FILE
   fastrelease frontend plan|tarball|dynamic --policy FILE [--integrity DIGEST]
   fastrelease status|tag|push|publish --policy FILE (--version VERSION | --tag NAME)
   fastrelease rehearse --apply-local-fixture
 
-Repository commands accept --repo DIR and --ref REF (default HEAD).
-Policies may be supplied with --policy FILE, --policy-path PATH (from a frozen
+Source commands accept --repo DIR and --ref REF (default HEAD).
+Published checks use exact tags and exclude --ref. qualify --source-mode
+allows --version auto for a source rehearsal.
+Go release policies may be supplied with --policy FILE, --policy-path PATH (from a frozen
 commit, optionally with --policy-ref REF), or both (requiring byte-for-byte
 equality). check --published reads exact local tags; verify --published
 downloads actual public SDKs only with explicit --network. Qualification
 commands use scratch directories; only explicitly requested evidence output
 is written outside them. Source manifests are never modified. Release
 actions are read-only previews, not authorized Git or registry mutations.`
+
+// Reject empty explicit pins before defaults can turn them into a different
+// source or a missing optional check. Repeated targets use flag.Func.
+func parseFlags(fs *flag.FlagSet, args []string) error {
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	var err error
+	fs.Visit(func(f *flag.Flag) {
+		if f.Value.String() == "" && f.Name != "target" {
+			err = fmt.Errorf("--%s cannot be empty", f.Name)
+		}
+	})
+	if err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("unexpected positional argument")
+	}
+	return nil
+}
 
 func run(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
@@ -105,21 +129,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 	default:
 		return fmt.Errorf("unknown command %q\n%s", command, usage)
 	}
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := parseFlags(fs, args[1:]); err != nil {
 		return err
 	}
 	var err error
-	fs.Visit(func(f *flag.Flag) {
-		if f.Value.String() == "" && f.Name != "target" {
-			err = fmt.Errorf("--%s cannot be empty", f.Name)
-		}
-	})
-	if err != nil {
-		return err
-	}
-	if fs.NArg() != 0 {
-		return errors.New("unexpected positional argument")
-	}
 	hasPolicy := *policy != "" || *policyPath != ""
 	if (command == "plan" || command == "prepare-checksums") && req.Version == "" {
 		return fmt.Errorf("%s requires --version", command)
@@ -132,7 +145,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 	// Inventory and ordinary qualification load the policy and source from the
 	// same immutable commit, even when HEAD advances during a CI matrix read.
-	if command == "prepare-checksums" || command == "plan" || (command == "modules" && !req.Published) || (command == "check" && !req.Published && req.Tag == "") {
+	if !req.Published {
 		if req.Ref == "" {
 			req.Ref = "HEAD"
 		}
@@ -190,9 +203,6 @@ func run(args []string, stdout, stderr io.Writer) error {
 		result.PolicyBlob = meta.Blob
 		return enc.Encode(result)
 	}
-	if req.Ref == "" {
-		req.Ref = "HEAD"
-	}
 	s, err := inventory.Read(*repo, req.Ref)
 	if err != nil {
 		return err
@@ -219,10 +229,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if command == "doctor" {
 		return enc.Encode(diagnose(*repo, s, meta, signers))
 	}
+	if err := plan.ValidateFilter(role, goFloor); err != nil {
+		return err
+	}
 	if role != "" {
-		if !slices.Contains([]string{"sdk", "cli", "app", "test", "example", "benchmark"}, role) {
-			return errors.New("unknown --role")
-		}
 		s.Modules = slices.DeleteFunc(s.Modules, func(m inventory.Module) bool { return m.Role != role })
 	}
 	if goFloor != "" {

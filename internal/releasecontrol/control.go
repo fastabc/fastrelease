@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fastabc/fastrelease/internal/githubapi"
 	"github.com/fastabc/fastrelease/internal/inventory"
 	"github.com/fastabc/fastrelease/internal/plan"
 )
@@ -284,6 +285,11 @@ func stage(repo, base, head string, changes []string) error {
 }
 func inspect(action string, o options) (Report, error) {
 	var r Report
+	commit, err := inventory.Resolve(o.repo, o.ref)
+	if err != nil {
+		return r, err
+	}
+	o.ref = commit
 	policyRef := o.policyRef
 	if policyRef == "" && o.policyPath != "" {
 		policyRef = o.ref
@@ -500,7 +506,7 @@ func inspect(action string, o options) (Report, error) {
 		r.RemoteProvider = "github_public_https"
 		if o.authenticated {
 			r.RemoteProvider = "github_authenticated_api"
-			get = authenticatedGet
+			get = githubapi.Get
 		}
 	}
 	if o.remote && r.Origin == "matched" {

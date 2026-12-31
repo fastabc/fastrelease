@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -75,28 +76,13 @@ func Prefetch(ctx context.Context, repo string, raw []byte, req PrefetchRequest)
 	if err != nil {
 		return out, err
 	}
-	ref := req.Ref
-	if ref == "" && !req.Published {
-		ref = "HEAD"
+	selection := plan.Request{Ref: req.Ref, Version: req.Version, Targets: req.Targets, Published: req.Published, Staged: req.Staged, Strict: req.Formal && !req.Published}
+	targets, err := s.selectSDKs(ctx, repo, raw, pol.Roles, selection, req.MatchGo)
+	if err != nil {
+		return out, err
 	}
-	targets := slices.Clone(req.Targets)
-	if req.MatchGo {
-		targets, err = s.matchGoSelection(ctx, repo, raw, ref, req.Version, req.Published, req.Staged)
-		if err != nil {
-			return out, err
-		}
-	} else if len(targets) == 0 {
-		for dir, role := range pol.Roles {
-			if role == "sdk" {
-				targets = append(targets, dir)
-			}
-		}
-		slices.Sort(targets)
-	}
-	if len(targets) == 0 {
-		return out, errors.New("no Go SDK targets to prefetch")
-	}
-	checked, err := plan.Check(repo, raw, plan.Request{Ref: ref, Version: req.Version, Targets: targets, Published: req.Published, Staged: req.Staged, Strict: req.Formal && !req.Published})
+	selection.Targets = targets
+	checked, err := plan.Check(repo, raw, selection)
 	if err != nil {
 		return out, err
 	}
@@ -106,11 +92,7 @@ func Prefetch(ctx context.Context, repo string, raw []byte, req PrefetchRequest)
 			return out, err
 		}
 	}
-	type prefetchPlan struct {
-		report          plan.Report
-		replaceSameRepo bool
-	}
-	plans := []prefetchPlan{{report: checked, replaceSameRepo: true}}
+	plans := []plan.Report{checked}
 	baseVer := req.Base
 	if baseVer != "" {
 		if baseVer == "latest" {
@@ -119,18 +101,11 @@ func Prefetch(ctx context.Context, repo string, raw []byte, req PrefetchRequest)
 				return out, err
 			}
 		}
-		baseChecked, err := plan.Check(repo, raw, plan.Request{
-			Published:             true,
-			Version:               baseVer,
-			Targets:               targets,
-			AllowLegacySums:       true,
-			AllowNewTargets:       true,
-			AllowExtraPolicyRoles: true,
-		})
+		baseChecked, err := plan.CheckBaseline(repo, raw, baseVer, targets, true)
 		if err != nil {
 			return out, err
 		}
-		plans = append(plans, prefetchPlan{report: baseChecked, replaceSameRepo: true})
+		plans = append(plans, baseChecked)
 	}
 
 	rootPrefix, _, _ := module.SplitPathVersion(pol.Module)
@@ -149,7 +124,7 @@ func Prefetch(ctx context.Context, repo string, raw []byte, req PrefetchRequest)
 			return inventory.Snapshot{}, "", err
 		}
 		dst := filepath.Join(tmp, "src-"+commit)
-		if err := Materialize(ctx, repo, dst, snap); err != nil {
+		if err := inventory.Materialize(ctx, repo, dst, snap); err != nil {
 			return inventory.Snapshot{}, "", err
 		}
 		trees[commit] = snap
@@ -158,20 +133,15 @@ func Prefetch(ctx context.Context, repo string, raw []byte, req PrefetchRequest)
 	}
 
 	prefetched := map[module.Version]bool{}
-	seenMod := map[string]bool{}
+
 	idx := 0
 	for planIdx, pp := range plans {
 		isBaseline := planIdx > 0
 		planCommits := map[string]string{}
-		for _, ev := range pp.report.Checked {
+		for _, ev := range pp.Checked {
 			planCommits[ev.Dir] = ev.Commit
 		}
-		for _, ev := range pp.report.Checked {
-			key := fmt.Sprintf("%s\x00%s\x00%v", ev.Commit, ev.Dir, isBaseline)
-			if seenMod[key] {
-				continue
-			}
-			seenMod[key] = true
+		for _, ev := range pp.Checked {
 			snap, root, err := loadTree(ev.Commit)
 			if err != nil {
 				return out, err
@@ -210,7 +180,7 @@ func Prefetch(ctx context.Context, repo string, raw []byte, req PrefetchRequest)
 					}
 					unchangedExt := func(bm inventory.Module) bool {
 						cm, ok := candByDir[bm.Dir]
-						return ok && cm.Path == bm.Path && cm.Go == bm.Go && sameExternalRequires(cm.External, bm.External)
+						return ok && cm.Path == bm.Path && cm.Go == bm.Go && maps.Equal(cm.External, bm.External)
 					}
 					skipBase := unchangedExt(targetMod)
 					if skipBase {
@@ -228,7 +198,7 @@ func Prefetch(ctx context.Context, repo string, raw []byte, req PrefetchRequest)
 				}
 			}
 			idx++
-			if err := prefetchModule(ctx, s, tmp, idx, root, targetMod, snap.Files[pol.Fixtures[ev.Dir]], repo, localDirs, pp.replaceSameRepo, isBaseline, sameRepo, prefetched); err != nil {
+			if err := prefetchModule(ctx, s, tmp, idx, root, targetMod, snap.Files[pol.Fixtures[ev.Dir]], repo, localDirs, isBaseline, sameRepo, prefetched); err != nil {
 				return out, fmt.Errorf("%s: %w", ev.Dir, err)
 			}
 		}
@@ -258,19 +228,7 @@ func Prefetch(ctx context.Context, repo string, raw []byte, req PrefetchRequest)
 	}, nil
 }
 
-func sameExternalRequires(a, b map[string]string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, v := range a {
-		if b[k] != v {
-			return false
-		}
-	}
-	return true
-}
-
-func prefetchModule(ctx context.Context, s sandbox, tmp string, idx int, root string, m inventory.Module, fixtureOID, repo string, localDirs map[string]string, replaceSameRepo, baselineOnly bool, sameRepo func(string) bool, seen map[module.Version]bool) error {
+func prefetchModule(ctx context.Context, s sandbox, tmp string, idx int, root string, m inventory.Module, fixtureOID, repo string, localDirs map[string]string, baselineOnly bool, sameRepo func(string) bool, seen map[module.Version]bool) error {
 	modDir := filepath.Join(root, filepath.FromSlash(m.Dir))
 	rawMod, err := os.ReadFile(filepath.Join(modDir, "go.mod"))
 	if err != nil {
@@ -280,30 +238,28 @@ func prefetchModule(ctx context.Context, s sandbox, tmp string, idx int, root st
 	if err != nil {
 		return err
 	}
-	if replaceSameRepo {
-		for _, r := range slices.Clone(mf.Replace) {
-			if sameRepo(r.Old.Path) {
-				if err := mf.DropReplace(r.Old.Path, r.Old.Version); err != nil {
-					return err
-				}
-			}
+	for _, r := range slices.Clone(mf.Replace) {
+		// The development graph can inventory external workspace overrides.
+		// Never pass those paths to the Go tool, even in a temporary module.
+		if _, ok := localDirs[r.Old.Path]; !ok {
+			return errors.New("prefetch refuses external replacement")
 		}
-		// Replace every sibling same-repository module with its materialized frozen
-		// directory so Go never tries to fetch unpublished same-repo versions.
-		var paths []string
-		for p := range localDirs {
-			if p != m.Path {
-				paths = append(paths, p)
-			}
+		if err := mf.DropReplace(r.Old.Path, r.Old.Version); err != nil {
+			return err
 		}
-		slices.Sort(paths)
-		for _, p := range paths {
-			if err := mf.AddReplace(p, "", localDirs[p], ""); err != nil {
-				return err
-			}
-		}
-		mf.Cleanup()
 	}
+	// Replace every sibling same-repository module with its materialized frozen
+	// directory so Go never tries to fetch unpublished same-repo versions.
+	paths := slices.Sorted(maps.Keys(localDirs))
+	for _, p := range paths {
+		if p == m.Path {
+			continue
+		}
+		if err := mf.AddReplace(p, "", localDirs[p], ""); err != nil {
+			return err
+		}
+	}
+	mf.Cleanup()
 	modBytes, err := mf.Format()
 	if err != nil {
 		return err
@@ -317,6 +273,8 @@ func prefetchModule(ctx context.Context, s sandbox, tmp string, idx int, root st
 		if err := write(filepath.Join(altDir, "go.sum"), sumBytes); err != nil {
 			return err
 		}
+	} else if !os.IsNotExist(err) {
+		return err
 	}
 	// Warm module zips + .mod + .info for this module's build list, tidy graph
 	// (including transitive test-only zips checked by candidate tidy), and full MVS graph.
@@ -329,8 +287,7 @@ func prefetchModule(ctx context.Context, s sandbox, tmp string, idx int, root st
 		if err != nil {
 			return err
 		}
-		recordExternalModules(out, sameRepo, seen)
-		return nil
+		return recordExternalModules(out, sameRepo, seen)
 	}
 	if _, err := runPrefetchGo(ctx, s, modDir, "mod", "tidy", "-modfile="+altMod); err != nil {
 		return err
@@ -339,20 +296,17 @@ func prefetchModule(ctx context.Context, s sandbox, tmp string, idx int, root st
 	if err != nil {
 		return err
 	}
-	recordExternalModules(out, sameRepo, seen)
+	if err := recordExternalModules(out, sameRepo, seen); err != nil {
+		return err
+	}
 
 	// Also warm transitive .mod/.info files seen by a fresh downstream consumer
 	// importing this module (e.g. pre-Go-1.17 indirect modules like check.v1).
 	consDir := filepath.Join(tmp, fmt.Sprintf("consumer-%d", idx))
 	var b strings.Builder
 	fmt.Fprintf(&b, "module example.test/fastrelease-prefetch\n\ngo %s\n\nrequire %s %s\n", m.Go, m.Path, prefetchPlaceholder(m.Path))
-	allPaths := make([]string, 0, len(localDirs))
-	for p := range localDirs {
-		allPaths = append(allPaths, p)
-	}
-	slices.Sort(allPaths)
-	for _, p := range allPaths {
-		fmt.Fprintf(&b, "replace %s => %s\n", p, filepath.ToSlash(localDirs[p]))
+	for _, p := range paths {
+		fmt.Fprintf(&b, "replace %s => %s\n", p, modfile.AutoQuote(filepath.ToSlash(localDirs[p])))
 	}
 	if err := write(filepath.Join(consDir, "go.mod"), []byte(b.String())); err != nil {
 		return err
@@ -369,31 +323,32 @@ func prefetchModule(ctx context.Context, s sandbox, tmp string, idx int, root st
 		hasConsumerSrc = true
 	} else {
 		pkgOut, err := runPrefetchGo(ctx, s, modDir, "list", "-mod=mod", "-modfile="+altMod, "-f", "{{if ne .Name \"main\"}}{{.ImportPath}}{{end}}", "./...")
-		if err == nil {
-			var imports []string
-			for _, line := range strings.Split(strings.TrimSpace(string(pkgOut)), "\n") {
-				p := strings.TrimSpace(line)
-				if p == "" {
-					continue
-				}
-				rel := strings.TrimPrefix(strings.TrimPrefix(p, m.Path), "/")
-				if rel != "" && skipPackageDir(rel) {
-					continue
-				}
-				imports = append(imports, p)
+		if err != nil {
+			return err
+		}
+		var imports []string
+		for _, line := range strings.Split(strings.TrimSpace(string(pkgOut)), "\n") {
+			p := strings.TrimSpace(line)
+			if p == "" {
+				continue
 			}
-			if len(imports) > 0 {
-				var src strings.Builder
-				src.WriteString("package consumer\n\nimport (\n")
-				for _, p := range imports {
-					fmt.Fprintf(&src, "\t_ %q\n", p)
-				}
-				src.WriteString(")\n")
-				if err := write(filepath.Join(consDir, "consumer.go"), []byte(src.String())); err != nil {
-					return err
-				}
-				hasConsumerSrc = true
+			rel := strings.TrimPrefix(strings.TrimPrefix(p, m.Path), "/")
+			if rel != "" && skipPackageDir(rel) {
+				continue
 			}
+			imports = append(imports, p)
+		}
+		if len(imports) > 0 {
+			var src strings.Builder
+			src.WriteString("package consumer\n\nimport (\n")
+			for _, p := range imports {
+				fmt.Fprintf(&src, "\t_ %q\n", p)
+			}
+			src.WriteString(")\n")
+			if err := write(filepath.Join(consDir, "consumer.go"), []byte(src.String())); err != nil {
+				return err
+			}
+			hasConsumerSrc = true
 		}
 	}
 	if hasConsumerSrc {
@@ -405,8 +360,7 @@ func prefetchModule(ctx context.Context, s sandbox, tmp string, idx int, root st
 	if err != nil {
 		return err
 	}
-	recordExternalModules(consOut, sameRepo, seen)
-	return nil
+	return recordExternalModules(consOut, sameRepo, seen)
 }
 
 func prefetchPlaceholder(p string) string {
@@ -417,8 +371,9 @@ func prefetchPlaceholder(p string) string {
 	return "v0.0.0"
 }
 
-func recordExternalModules(stream []byte, sameRepo func(string) bool, seen map[module.Version]bool) {
+func recordExternalModules(stream []byte, sameRepo func(string) bool, seen map[module.Version]bool) error {
 	dec := json.NewDecoder(bytes.NewReader(stream))
+	haveMain := false
 	for {
 		var item struct {
 			Path    string
@@ -428,11 +383,18 @@ func recordExternalModules(stream []byte, sameRepo func(string) bool, seen map[m
 		}
 		if err := dec.Decode(&item); err != nil {
 			if errors.Is(err, io.EOF) {
-				return
+				if !haveMain {
+					return errors.New("Go module list missing main module")
+				}
+				return nil
 			}
-			return
+			return fmt.Errorf("malformed Go module list: %w", err)
 		}
-		if item.Main || item.Replace != nil || item.Version == "" || sameRepo(item.Path) {
+		if item.Path == "" || (item.Main && haveMain) || (!item.Main && item.Version == "" && item.Replace == nil) {
+			return errors.New("invalid Go module list entry")
+		}
+		haveMain = haveMain || item.Main
+		if item.Main || item.Replace != nil || sameRepo(item.Path) {
 			continue
 		}
 		seen[module.Version{Path: item.Path, Version: item.Version}] = true

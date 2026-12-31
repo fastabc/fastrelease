@@ -1,14 +1,10 @@
 package evidence
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"os/exec"
 	"slices"
-	"strings"
 )
 
 // GitHub's jobs API reports runner steps, not test events or the SHA actually
@@ -57,11 +53,8 @@ func collectGitHub(ctx context.Context, p Policy, get readAPI) (Bundle, error) {
 	runIDs := map[int64]bool{}
 	shortRefs := map[int64]string{}
 	for _, l := range p.Lanes {
-		short, ok := strings.CutPrefix(l.Ref, "refs/heads/")
-		if !ok {
-			short, ok = strings.CutPrefix(l.Ref, "refs/tags/")
-		}
-		if !ok || !validName(short) || !validName(l.ID) || laneNames[l.ID] || l.RunID <= 0 || runIDs[l.RunID] || l.Attempt <= 0 || !validWorkflow(l.Workflow) || !validName(l.Event) || len(l.Jobs) == 0 {
+		short, ok := shortRef(l.Ref)
+		if !ok || !validName(l.ID) || laneNames[l.ID] || l.RunID <= 0 || runIDs[l.RunID] || l.Attempt <= 0 || !validWorkflow(l.Workflow) || !validName(l.Event) || len(l.Jobs) == 0 {
 			return Bundle{}, fmt.Errorf("invalid collection lane %q", l.ID)
 		}
 		laneNames[l.ID], runIDs[l.RunID], shortRefs[l.RunID] = true, true, short
@@ -156,27 +149,23 @@ func assignment(j remoteJob) string {
 	return "unassigned"
 }
 
-func checkGitHub(ctx context.Context, p Policy, b Bundle, get readAPI) error {
-	// Independently validate the supplied checkout/test facts first.
+func checkGitHub(ctx context.Context, p Policy, b Bundle, get readAPI) (Report, error) {
 	rep, err := Verify(p, b)
 	if err != nil {
-		return err
-	}
-	if rep.RefScope != "independently-pinned-supplied-full-ref-attestations" {
-		return fmt.Errorf("live CI evidence requires independently pinned full-ref event attestations; GitHub head_branch does not distinguish branch and tag namespace")
+		return Report{}, err
 	}
 	live, err := collectGitHub(ctx, p, get)
 	if err != nil {
-		return err
+		return Report{}, err
 	}
 	for _, r := range b.Runs {
 		at := slices.IndexFunc(live.Runs, func(g ObservedRun) bool { return g.ID == r.ID })
 		if at < 0 {
-			return fmt.Errorf("run %d: GitHub metadata unavailable", r.ID)
+			return Report{}, fmt.Errorf("run %d: GitHub metadata unavailable", r.ID)
 		}
 		g := live.Runs[at]
 		if r.Status != g.Status || r.Conclusion != g.Conclusion || r.TotalJobs != g.TotalJobs {
-			return fmt.Errorf("run %d: GitHub metadata or jobs count differs", r.ID)
+			return Report{}, fmt.Errorf("run %d: GitHub metadata or jobs count differs", r.ID)
 		}
 		actual := map[int64]Job{}
 		for _, j := range g.Jobs {
@@ -185,59 +174,13 @@ func checkGitHub(ctx context.Context, p Policy, b Bundle, get readAPI) error {
 		for _, j := range r.Jobs {
 			v, ok := actual[j.ID]
 			if !ok || v.Name != j.Name || v.Status != j.Status || v.Conclusion != j.Conclusion || (j.RunnerAssignment != "" && j.RunnerAssignment != v.RunnerAssignment) {
-				return fmt.Errorf("run %d: ambiguous, stale or mismatched GitHub job %d", r.ID, j.ID)
+				return Report{}, fmt.Errorf("run %d: ambiguous, stale or mismatched GitHub job %d", r.ID, j.ID)
 			}
-			if !matchSteps(j.Steps, v.Steps) {
-				return fmt.Errorf("job %d: GitHub step identities/order differ or legacy display names are ambiguous", j.ID)
+			if !slices.Equal(j.Steps, v.Steps) {
+				return Report{}, fmt.Errorf("job %d: GitHub step identities/order differ", j.ID)
 			}
 		}
 	}
-	return nil
-}
-
-// A numbered observation is the complete ordered step list. Legacy records
-// did not store ordinals, and may corroborate their supplied ordered subset
-// only if every remote display name is unique. Never guess which duplicate
-// an old record meant.
-func matchSteps(observed, actual []Result) bool {
-	if len(observed) > 0 && observed[0].Number > 0 {
-		return slices.Equal(observed, actual)
-	}
-	unique := map[string]bool{}
-	for _, s := range actual {
-		if unique[s.Name] {
-			return false
-		}
-		unique[s.Name] = true
-	}
-	i := 0
-	for _, s := range actual {
-		s.Number = 0
-		if i < len(observed) && observed[i] == s {
-			i++
-		}
-	}
-	return i == len(observed)
-}
-
-// No consumer-originated URL, hostname, command, method or arguments are
-// accepted. Only GETs on a pinned github.com run and its job pages are made.
-func ghGet(ctx context.Context, endpoint string, v any) error {
-	cmd := exec.CommandContext(ctx, "gh", "api", "--hostname", "github.com", "--method", "GET", endpoint)
-	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1")
-	var out boundedOutput
-	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("read GitHub Actions evidence for %s: %w", endpoint, err)
-	}
-	return json.Unmarshal(out.buf.Bytes(), v)
-}
-
-type boundedOutput struct{ buf bytes.Buffer }
-
-func (w *boundedOutput) Write(b []byte) (int, error) {
-	if len(b) > maxInput-w.buf.Len() {
-		return 0, fmt.Errorf("GitHub response exceeds %d bytes", maxInput)
-	}
-	return w.buf.Write(b)
+	rep.Scope = "github-metadata-and-supplied-checkout-tests"
+	return rep, nil
 }

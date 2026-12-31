@@ -41,18 +41,27 @@ Keep each project's native release gates in place.
 
 ### v0.2.0 qualification entry points
 
-`modules --format github-matrix` emits a Go-floor and module matrix derived
-from frozen manifests. `qualify --network --trust-fixtures` binds the
-prefetch receipt, evidence digest, and consumer trial in one private scratch
-directory. Use an explicit non-rehearsal version for release candidates
-(no auto or reserved -candidate.N); `--source-mode`
-is only source rehearsal, `--staged` requires actual published upstream
-tags and authenticated sums, and `--published` verifies real published tags.
+Use `modules --format github-matrix` to freeze CI inputs. Pass either
+`{include: .include}` (one job per module, key `module`) or
+`{include: .sdk_groups}` (one job per Go floor, keys `go` and `targets`)
+to the runner. A published `--role sdk` matrix checks the SDKs and their
+dependencies without requiring an unrelated CLI tag.
+
+`qualify --network --trust-fixtures` binds prefetch and consumer verification
+to the same temporary evidence. For a source rehearsal use `--source-mode
+--version auto`. Formal candidates require an explicit version outside the
+reserved `-candidate.N` range. Use `--staged` with real upstream tags and
+authenticated sums. For `--published` supply the exact version and omit
+`--ref`. Choose one selector from `--match-go`, `--target` (including `all`)
+and, for `verify`, `--tag`.
 Formal public GitHub candidates check exact tag absence before and after
 qualification. Non-GitHub source can prove only local tag absence, not remote absence.
 
 ```sh
-fastrelease modules --repo . --ref "$SHA" --policy-path tools/release-policy.json --format github-matrix
+fastrelease modules --repo . --ref "$SHA" --policy-path tools/release-policy.json \
+  --format github-matrix --role sdk > matrix.json
+jq -c '{include: .include}' matrix.json
+jq -c '{include: .sdk_groups}' matrix.json
 fastrelease qualify --repo . --ref "$SHA" --policy-path tools/release-policy.json \
   --version "$VERSION" --match-go --go "$GO" --network --trust-fixtures
 ```
@@ -67,9 +76,10 @@ it must not be reported as public proxy/SumDB and direct provenance.
 SDK Release titles default to the bare version; standalone CLI titles retain
 `(CLI)`. CI metadata collection establishes only facts the GitHub API exposes:
 a short head name cannot distinguish an identically named branch and tag.
-Strict live `ci-evidence --github` requires an independent full-ref
-attestation with a digest pinned by reviewed policy; old offline evidence
-is not silently promoted. See the [CI evidence format](internal/evidence/testdata/README.md).
+Both offline and live checks require a policy-pinned full-ref attestation
+for each run and strictly increasing positive step numbers. Collection produces
+a draft. Live verification compares the complete ordered step list for every job.
+See the [CI evidence format](internal/evidence/testdata/README.md).
 `publish --remote-readback --release-assets FILE --release-latest true|false`
 compares an independently reviewed asset set with GitHub-reported digests
 and Latest state; it does not verify downloaded bytes or authorize publication.
@@ -85,6 +95,7 @@ and does not expose credentials to consumer fixtures.
 
 ```sh
 fastrelease docs check --repo . --ref "$SHA" --policy-path tools/release-policy.json --version "$VERSION"
+fastrelease notes extract --repo . --ref "$SHA" --version "$VERSION" --component all --github "$REPO_URL"
 fastrelease artifacts verify --repo . --ref "$SHA" --policy-path tools/release-policy.json --version "$VERSION" --dist-dir ./dist
 fastrelease check closure --repo . --ref "$SHA" --policy-path tools/release-policy.json \
   --profile root --trust-source --go "$GO" --mod-cache "$(go env GOMODCACHE)"
@@ -166,8 +177,9 @@ and its committed `HEAD`. Uncommitted files never supply source data.
 This repository ships no project policy. Keep each reviewed policy outside the
 public tree (for example under `examples/projects/`, ignored by Git) and pass
 it with `--policy`, or read a committed policy directly from the target
-repository with `--policy-path` (optionally `--policy-ref`). Passing both
-requires them to match byte-for-byte.
+repository with `--policy-path`. Go module commands that accept `--policy-ref`
+can pin the policy to a separate commit. When both policy inputs are supplied,
+their bytes must match.
 
 ```sh
 export GOWORK=off GOTOOLCHAIN=local
@@ -378,9 +390,12 @@ never attest npm publication.
 export GOWORK=off GOTOOLCHAIN=local
 go mod tidy -diff
 go mod verify
-test -z "$(gofmt -l cmd internal)"
+test -z "$(gofmt -l cmd internal scripts)"
 go vet -mod=readonly ./...
+go vet -mod=readonly ./scripts/release_dist.go
 go test -race -mod=readonly -count=1 ./...
+go build -mod=readonly -o ./fastrelease ./cmd/fastrelease
+python3 -B -m unittest discover -s scripts -p 'test_*.py'
 ```
 
 Public tests use temporary Git repositories and synthetic `example.org`
@@ -391,9 +406,12 @@ during local acceptance to turn missing policies or checkouts into failures.
 
 The [CI workflow](.github/workflows/ci.yml) tests the minimum and the current
 project toolchains. The [release workflow](.github/workflows/release.yml) runs
-tests, builds reproducible multi-platform archives with `SHA256SUMS` and
-publishes GitHub Releases on `v*` tags. Local replays are not part of a public
-checkout.
+tests and verifies six archives plus `SHA256SUMS`. Use an empty directory
+for `release_dist.go build --out`. A root version tag triggers an independent
+rebuild and publication with notes from the tagged CHANGELOG. Manual runs
+only validate. Retries check metadata and download existing assets for byte
+comparison. Only a matching draft may receive missing assets. A final readback
+checks the published set. Local replays are absent from public checkouts.
 
 ## License
 

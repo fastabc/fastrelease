@@ -101,7 +101,7 @@ func parsePolicy(raw []byte) (policy, error) {
 		}
 	}
 	for dir, name := range p.Fixtures {
-		if !publishable(p.Roles[dir]) || !fs.ValidPath(name) || name == "." || strings.ContainsAny(name, "\\:\x00") {
+		if !PublishableRole(p.Roles[dir]) || !fs.ValidPath(name) || name == "." || strings.ContainsAny(name, "\\:\x00") {
 			return p, fmt.Errorf("%s: invalid fixture mapping", dir)
 		}
 	}
@@ -114,14 +114,14 @@ func parsePolicy(raw []byte) (policy, error) {
 		}
 	}
 	for dir, v := range p.Versions {
-		if !publishable(p.Roles[dir]) || releaseVersion(v) != nil {
+		if !PublishableRole(p.Roles[dir]) || releaseVersion(v) != nil {
 			return p, fmt.Errorf("%s: invalid release version override", dir)
 		}
 	}
 	switch p.ReleaseOrder {
 	case "", "dependency", "sdk-first":
 	case "root-last":
-		if !p.SameCommit || !publishable(p.Roles["."]) {
+		if !p.SameCommit || !PublishableRole(p.Roles["."]) {
 			return p, errors.New("root-last requires a publishable root and same_commit")
 		}
 	default:
@@ -200,9 +200,7 @@ func releaseVersion(v string) error {
 
 // PublishableRole distinguishes Go-source SDK/CLI tags from artifact-only apps
 // and test/example/benchmark workspaces.
-func PublishableRole(role string) bool { return publishable(role) }
-
-func publishable(role string) bool { return role == "sdk" || role == "cli" }
+func PublishableRole(role string) bool { return role == "sdk" || role == "cli" }
 
 func validRole(role string) bool {
 	switch role {

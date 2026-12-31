@@ -34,11 +34,6 @@ func blob(ctx context.Context, repo, oid string) ([]byte, error) {
 	return cmd.Output()
 }
 
-// Materialize writes a Git snapshot to the consumer's temporary source directory.
-func Materialize(ctx context.Context, repo, dst string, t inventory.Snapshot) error {
-	return inventory.Materialize(ctx, repo, dst, t)
-}
-
 type artifact struct {
 	Path, Version, Sum, GoModSum, Zip, Info, GoMod string
 	Origin                                         struct{ Hash string }

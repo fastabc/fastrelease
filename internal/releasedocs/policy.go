@@ -177,14 +177,6 @@ func parsePolicy(raw []byte) (policy, error) {
 	return p, nil
 }
 
-// ValidatePolicy validates a docs policy (standalone or inside a release
-// policy). It performs no I/O. A planner may validate its nested docs object
-// without importing any project-specific information.
-func ValidatePolicy(raw []byte) error {
-	_, err := parsePolicy(raw)
-	return err
-}
-
 func selectedModule(m string, modules []string) bool {
 	for _, base := range modules {
 		if m == base || strings.HasPrefix(m, base+"/") {

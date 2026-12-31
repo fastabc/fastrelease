@@ -11,6 +11,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/fastabc/fastrelease/internal/githubapi"
 )
 
 // Run is offline unless --github explicitly asks for read-only GitHub metadata.
@@ -42,7 +44,7 @@ func Run(args []string, out io.Writer) error {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		bundle, err := collectGitHub(ctx, p, ghGet)
+		bundle, err := collectGitHub(ctx, p, githubapi.Get)
 		if err != nil {
 			return err
 		}
@@ -51,17 +53,17 @@ func Run(args []string, out io.Writer) error {
 	if err := readJSON(*bf, &b); err != nil {
 		return fmt.Errorf("evidence: %w", err)
 	}
-	r, err := Verify(p, b)
-	if err != nil {
-		return err
-	}
+	var r Report
+	var err error
 	if *live {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		if err := checkGitHub(ctx, p, b, ghGet); err != nil {
-			return err
-		}
-		r.Scope = "github-metadata-and-supplied-checkout-tests"
+		r, err = checkGitHub(ctx, p, b, githubapi.Get)
+	} else {
+		r, err = Verify(p, b)
+	}
+	if err != nil {
+		return err
 	}
 	return json.NewEncoder(out).Encode(r)
 }

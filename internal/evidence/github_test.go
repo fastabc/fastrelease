@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -52,12 +53,11 @@ func TestLiveMetadataIndependent(t *testing.T) {
 	p.Lanes = p.Lanes[:1]
 	b.Runs = b.Runs[:1]
 	r := &b.Runs[0]
-	attestRef(&p, b, 0)
 	for i := 0; i < 100; i++ {
 		r.Jobs = append(r.Jobs, Job{ID: int64(900 + i), RunID: r.ID, Attempt: r.Attempt, Name: fmt.Sprintf("matrix-%d", i), Status: "completed", Conclusion: "success"})
 	}
 	r.TotalJobs = len(r.Jobs)
-	for _, tc := range []string{"ok", "latest-changed", "remote-step-skipped", "bad-sha", "truncated", "page-repeat", "foreign-job", "wrong-head", "wrong-ref"} {
+	for _, tc := range []string{"ok", "latest-changed", "remote-step-skipped", "extra-step", "bad-sha", "truncated", "page-repeat", "foreign-job", "wrong-head", "wrong-ref"} {
 		t.Run(tc, func(t *testing.T) {
 			reads, pages := 0, 0
 			get := func(_ context.Context, endpoint string, dst any) error {
@@ -99,6 +99,9 @@ func TestLiveMetadataIndependent(t *testing.T) {
 						if tc == "remote-step-skipped" && len(v.Steps) > 0 {
 							v.Steps[0].Conclusion = "skipped"
 						}
+						if tc == "extra-step" {
+							v.Steps = append(v.Steps, Result{Number: 3, Name: "extra", Status: "completed", Conclusion: "success"})
+						}
 						if tc == "bad-sha" {
 							v.HeadSHA = strings.Repeat("e", 40)
 						}
@@ -112,7 +115,7 @@ func TestLiveMetadataIndependent(t *testing.T) {
 				}
 				return nil
 			}
-			err := checkGitHub(context.Background(), p, b, get)
+			_, err := checkGitHub(context.Background(), p, b, get)
 			if tc == "ok" {
 				if err != nil || pages != 2 || reads != 2 {
 					t.Fatalf("%v reads %d pages %d", err, reads, pages)
@@ -123,13 +126,6 @@ func TestLiveMetadataIndependent(t *testing.T) {
 		})
 	}
 }
-func TestBoundedGhOutput(t *testing.T) {
-	var out boundedOutput
-	if _, err := out.Write(make([]byte, maxInput+1)); err == nil || out.buf.Len() != 0 {
-		t.Fatal("unbounded gh output")
-	}
-}
-
 func attestRef(p *Policy, b Bundle, i int) {
 	l := &p.Lanes[i]
 	r := &b.Runs[i]
@@ -144,11 +140,17 @@ func TestFullRefAttestationRequiredAndBound(t *testing.T) {
 	p, b := sample()
 	p.Lanes = p.Lanes[:1]
 	b.Runs = b.Runs[:1]
+	p.Lanes[0].RefAttestationSHA256 = ""
+	b.Runs[0].RefProof = ""
+	b.Runs[0].RefAttestation = nil
+	if _, err := Verify(p, b); err == nil {
+		t.Fatal("accepted unattested offline bundle")
+	}
 	failGet := func(_ context.Context, _ string, _ any) error {
 		t.Fatal("unqualified full-ref evidence must not query platform")
 		return nil
 	}
-	if e := checkGitHub(context.Background(), p, b, failGet); e == nil {
+	if _, e := checkGitHub(context.Background(), p, b, failGet); e == nil {
 		t.Fatal("legacy bundle promoted to full-ref proof")
 	}
 	b.Runs[0].RefProof = refShort
@@ -164,11 +166,11 @@ func TestFullRefAttestationRequiredAndBound(t *testing.T) {
 	// same event and workflow. The independent evidence must distinguish them.
 	p.Lanes[0].Ref = "refs/tags/main"
 	b.Runs[0].Ref = p.Lanes[0].Ref
-	if e := checkGitHub(context.Background(), p, b, failGet); e == nil {
+	if _, e := checkGitHub(context.Background(), p, b, failGet); e == nil {
 		t.Fatal("branch attestation accepted as tag ref")
 	}
 	b.Runs[0].RefAttestation.Ref = p.Lanes[0].Ref
-	if e := checkGitHub(context.Background(), p, b, failGet); e == nil {
+	if _, e := checkGitHub(context.Background(), p, b, failGet); e == nil {
 		t.Fatal("modified full-ref evidence accepted without independent reviewed digest")
 	}
 }
@@ -200,14 +202,13 @@ func TestNumberedRepeatedNonRequiredSteps(t *testing.T) {
 		return nil
 	}
 	collected, err := collectGitHub(context.Background(), p, get)
-	if err != nil || !matchSteps(collected.Runs[0].Jobs[0].Steps, actual) {
+	if err != nil || !slices.Equal(collected.Runs[0].Jobs[0].Steps, actual) {
 		t.Fatalf("collection lost ordered duplicate steps: %v %+v", err, collected)
 	}
 	if _, err := Verify(p, collected); err == nil {
 		t.Fatal("collector draft promoted to complete evidence")
 	}
-	attestRef(&p, b, 0)
-	if err := checkGitHub(context.Background(), p, b, get); err != nil {
+	if _, err := checkGitHub(context.Background(), p, b, get); err != nil {
 		t.Fatal(err)
 	}
 	// Numbered evidence is the complete list, not a list of display names:
@@ -224,7 +225,7 @@ func TestNumberedRepeatedNonRequiredSteps(t *testing.T) {
 		},
 	} {
 		j.Steps = mut(append([]Result(nil), actual...))
-		if err := checkGitHub(context.Background(), p, b, get); err == nil {
+		if _, err := checkGitHub(context.Background(), p, b, get); err == nil {
 			t.Fatal("accepted changed numbered or ambiguous legacy step observations")
 		}
 	}
@@ -241,6 +242,7 @@ func TestStepNumbersRejectAmbiguity(t *testing.T) {
 	a := Result{Number: 1, Name: "setup"}
 	b := Result{Number: 2, Name: "setup"}
 	for _, list := range [][]Result{
+		{{Name: "setup"}},
 		{{Name: "setup"}, {Name: "setup"}},
 		{a, {Number: 1, Name: "other"}},
 		{b, a},
@@ -256,8 +258,5 @@ func TestStepNumbersRejectAmbiguity(t *testing.T) {
 	}
 	if err := verifySteps(nil, []Result{a, b}, false); err != nil {
 		t.Fatal(err)
-	}
-	if !matchSteps([]Result{{Name: "setup"}, {Name: "build"}}, []Result{{Number: 1, Name: "setup"}, {Number: 2, Name: "other"}, {Number: 3, Name: "build"}}) {
-		t.Fatal("unambiguous legacy subset no longer matches")
 	}
 }

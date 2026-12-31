@@ -107,6 +107,11 @@ func TestBrokenLinksAndVersions(t *testing.T) {
 
 func TestNotes(t *testing.T) {
 	repo, sha := fixture(t)
+	put(t, repo, "CHANGELOG.md", "## [v0.2.0]\n\nDirty notes.\n")
+	section, err := ChangelogSection(repo, sha, "CHANGELOG.md", "v0.2.0")
+	if err != nil || !strings.HasPrefix(section, "## [v0.2.0] — 2026-01-01") || !strings.Contains(section, "SDK-only info.") || strings.Contains(section, "Historical text") {
+		t.Fatalf("wrong frozen section: %q, %v", section, err)
+	}
 	for _, component := range []string{"sdk", "cli", "all"} {
 		var out bytes.Buffer
 		err := Run("notes", []string{"extract", "--repo", repo, "--policy-path", "policy.json", "--version", "v0.2.0", "--component", component, "--format", "json"}, &out, &out)
@@ -157,11 +162,11 @@ func TestPolicyControls(t *testing.T) {
 		`{"changelog":"CHANGELOG.md","version_refs":[{"Path":"README.md","modules":["example.org/project"]}]}`,
 		`{"include":["."],"version_refs":[{"path":"README.md","modules":["example.org/project"],"ignore_refs":{"example.org/thirdparty@v0.1.0":"wrong scope"}}]}`,
 	} {
-		if err := ValidatePolicy([]byte(raw)); err == nil {
+		if _, err := parsePolicy([]byte(raw)); err == nil {
 			t.Errorf("accepted invalid policy %q", raw)
 		}
 	}
-	if err := ValidatePolicy([]byte(fixturePolicy)); err != nil {
+	if _, err := parsePolicy([]byte(fixturePolicy)); err != nil {
 		t.Fatal(err)
 	}
 }

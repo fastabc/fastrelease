@@ -52,12 +52,12 @@ jobs:
           test "$commit" = "$(git rev-parse "${GITHUB_SHA}^{commit}")"
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
             ver="$GITHUB_REF_NAME"
-            if [[ ! "$ver" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-              echo "invalid release tag: $ver" >&2
-              exit 1
-            fi
           else
             ver="${DRYRUN_VERSION:-v0.0.0-dryrun}"
+          fi
+          if [[ ! "$ver" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "invalid archive version" >&2
+            exit 1
           fi
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "version=$ver" >> "$GITHUB_OUTPUT"
@@ -67,8 +67,8 @@ jobs:
           go-version: '1.25.0'
           cache-dependency-path: go.sum
 
-      - name: Verify installer with offline release fixtures
-        run: python3 -B scripts/test_get.py
+      - name: Verify installer and release retries offline
+        run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
 
       - name: Verify minimum Go 1.25.0 toolchain
         run: |
@@ -77,6 +77,7 @@ jobs:
           go mod verify
           test -z "$(gofmt -l cmd internal scripts)"
           go vet -mod=readonly ./...
+          go vet -mod=readonly ./scripts/release_dist.go
           go test -mod=readonly -race -count=1 ./...
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -90,6 +91,7 @@ jobs:
           go mod tidy -diff
           go mod verify
           go vet -mod=readonly ./...
+          go vet -mod=readonly ./scripts/release_dist.go
           go test -mod=readonly -race -count=1 ./...
 
       - name: Validate CHANGELOG notes for tag release
@@ -169,6 +171,13 @@ jobs:
             latest=false
           fi
           if ! gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # Confirm absence independently. A failed read can also mean
+            # a transport error or a temporarily inaccessible draft.
+            tags="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')"
+            if grep -Fxq -- "$VERSION" <<<"$tags"; then
+              echo "cannot read existing release" >&2
+              exit 1
+            fi
             gh release create "$VERSION" \
               --repo "$GITHUB_REPOSITORY" \
               --verify-tag \
@@ -178,18 +187,54 @@ jobs:
               --latest=false \
               "${pre[@]}"
           fi
-          existing="$(gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
-          missing=()
-          for f in "$out"/fastrelease_"$VERSION"_* "$out"/SHA256SUMS; do
-            name="$(basename "$f")"
-            if ! printf '%s\n' "$existing" | grep -Fxq "$name"; then
-              missing+=("$f")
+          # A retry can complete a matching draft only. Never repair a
+          # published release or accept an existing asset by name alone.
+          read_release() {
+            gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" \
+              --json tagName,name,body,isDraft,isPrerelease,assets |
+              jq -ce --arg v "$VERSION" --rawfile body "$notes" --argjson latest "$latest" '
+                select(.tagName == $v and .name == $v and .body == $body
+                  and .isPrerelease == ($latest | not) and (.isDraft | type == "boolean")
+                  and (.assets | type == "array"))'
+          }
+          check_assets() {
+            local metadata="$1" mode="$2" dest file name
+            dest="$(mktemp -d "$RUNNER_TEMP/readback.XXXXXXXX")"
+            local -a patterns=()
+            missing=()
+            for file in "$out"/*; do
+              name="$(basename "$file")"
+              if jq -e --arg name "$name" 'any(.assets[]; .name == $name)' <<<"$metadata" >/dev/null; then
+                patterns+=(--pattern "$name")
+              else
+                missing+=("$file")
+              fi
+            done
+            # Only expected, unique names may be downloaded.
+            jq -e --argjson count "$((${#patterns[@]} / 2))" '.assets | length == $count' <<<"$metadata" >/dev/null
+            if ((${#missing[@]} > 0)) && [[ "$mode" != draft ]]; then
+              echo "incomplete release asset set" >&2
+              return 1
             fi
-          done
-          if ((${#missing[@]})); then
-            gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" "${missing[@]}"
-          fi
-          is_draft="$(gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')"
-          if [[ "$is_draft" == "true" ]]; then
+            if ((${#patterns[@]} > 0)); then
+              gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --dir "$dest" "${patterns[@]}"
+              for file in "$dest"/*; do
+                cmp "$file" "$out/$(basename "$file")"
+              done
+              test "$(find "$dest" -type f | wc -l)" -eq "$((${#patterns[@]} / 2))"
+            fi
+          }
+          release="$(read_release)"
+          if [[ "$(jq -r .isDraft <<<"$release")" == true ]]; then
+            check_assets "$release" draft
+            if ((${#missing[@]} > 0)); then
+              gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" "${missing[@]}"
+              release="$(read_release)"
+              jq -e '.isDraft' <<<"$release" >/dev/null
+              check_assets "$release" complete
+            fi
             gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false --latest="$latest"
+            release="$(read_release)"
           fi
+          jq -e '.isDraft == false' <<<"$release" >/dev/null
+          check_assets "$release" complete

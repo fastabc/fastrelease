@@ -15,11 +15,8 @@ type Request struct {
 	// Staged validates frozen release-ready targets against their already-tagged
 	// predecessors. It never treats an omitted dependency as an unpublished target.
 	Staged bool
-	// Internal baseline-inspection options for api-check and prefetch --base.
-	// Never enabled by the strict/published `fastrelease check` CLI gate.
-	AllowLegacySums       bool
-	AllowNewTargets       bool
-	AllowExtraPolicyRoles bool
+	// Set only by CheckBaseline, never available to release checks.
+	baseline, allowExtraRoles bool
 }
 
 const (
@@ -49,7 +46,7 @@ type Report struct {
 
 func (r *Request) normalize(p policy) error {
 	if r.Staged {
-		if p.SameCommit || r.Published || r.Tag != "" || r.AllowLegacySums || r.AllowNewTargets || r.AllowExtraPolicyRoles {
+		if p.SameCommit || r.Published || r.Tag != "" {
 			return errors.New("staged check requires a staged policy, exact version, and explicit candidate source")
 		}
 		r.Strict = true
@@ -79,10 +76,10 @@ func (r *Request) normalize(p policy) error {
 			return err
 		}
 	}
-	if r.AllowNewTargets && len(r.Targets) > 0 {
+	if r.baseline && len(r.Targets) > 0 {
 		filtered := make([]string, 0, len(r.Targets))
 		for _, dir := range r.Targets {
-			if role := p.Roles[dir]; role != "" && publishable(role) {
+			if role := p.Roles[dir]; role != "" && PublishableRole(role) {
 				filtered = append(filtered, dir)
 			}
 		}
@@ -92,13 +89,13 @@ func (r *Request) normalize(p policy) error {
 			if p.Roles[dir] == "" {
 				return fmt.Errorf("unknown module target %q", dir)
 			}
-			if !publishable(p.Roles[dir]) {
+			if !PublishableRole(p.Roles[dir]) {
 				return fmt.Errorf("%s: %s module cannot be a release target", dir, p.Roles[dir])
 			}
 		}
 	}
 	if r.Published {
-		if !publishable(p.Roles["."]) {
+		if !PublishableRole(p.Roles["."]) {
 			return errors.New("published inventory requires a publishable root tag")
 		}
 		r.Ref = "refs/tags/" + p.targetVersion(".", r.Version)
@@ -107,6 +104,13 @@ func (r *Request) normalize(p policy) error {
 		r.Ref = "HEAD"
 	}
 	return nil
+}
+
+// CheckBaseline inspects an API baseline only. Historical tags may predate
+// the candidate's new modules or cohort checksum requirements. A separately
+// reviewed baseline policy must classify its own inventory exactly.
+func CheckBaseline(repo string, raw []byte, version string, targets []string, allowExtraRoles bool) (Report, error) {
+	return Check(repo, raw, Request{Published: true, Version: version, Targets: targets, baseline: true, allowExtraRoles: allowExtraRoles})
 }
 
 func Check(repo string, raw []byte, r Request) (Report, error) {
@@ -138,7 +142,7 @@ func Check(repo string, raw []byte, r Request) (Report, error) {
 		}
 		// A previously published predecessor may predate modules first
 		// introduced in this stage. Its own modules still need explicit roles.
-		g, err := newGraphWithOptions(s, p, r.Version, r.AllowExtraPolicyRoles || (r.Staged && sha != rootCommit))
+		g, err := newGraphWithOptions(s, p, r.Version, r.allowExtraRoles || (r.Staged && sha != rootCommit))
 		if err != nil {
 			return nil, err
 		}
@@ -152,9 +156,9 @@ func Check(repo string, raw []byte, r Request) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
-	if len(r.Targets) == 0 && !r.AllowNewTargets {
-		r.Targets = root.sdk
-	} else if r.AllowNewTargets {
+	if len(r.Targets) == 0 && !r.baseline {
+		r.Targets = root.publishable
+	} else if r.baseline {
 		present := make([]string, 0, len(r.Targets))
 		for _, d := range r.Targets {
 			if _, ok := root.byDir[d]; ok {
@@ -163,7 +167,7 @@ func Check(repo string, raw []byte, r Request) (Report, error) {
 		}
 		r.Targets = present
 	}
-	if len(r.Targets) == 0 && (r.Strict || r.Published) && !r.AllowNewTargets {
+	if len(r.Targets) == 0 && (r.Strict || r.Published) && !r.baseline {
 		return Report{}, errors.New("no Go release targets in policy")
 	}
 	out := Report{Scope: "local-manifests-only", Mode: "development", Commit: root.Commit, PolicySHA256: p.digest, Version: r.Version, Targets: r.Targets}
@@ -190,9 +194,7 @@ func Check(repo string, raw []byte, r Request) (Report, error) {
 		}
 		return root
 	}
-	publishedCommit := ""
 	if r.Published && p.SameCommit {
-		publishedCommit = root.Commit
 		// Check tag-commit coherence across the selected closure first so a
 		// mixed-commit violation is reported before per-target fixture drift.
 		for _, d := range root.closure(r.Targets) {
@@ -203,7 +205,7 @@ func Check(repo string, raw []byte, r Request) (Report, error) {
 			if err != nil {
 				return Report{}, err
 			}
-			if sha != publishedCommit {
+			if sha != root.Commit {
 				return Report{}, fmt.Errorf("%s: same_commit policy requires one source commit", d)
 			}
 		}
@@ -251,19 +253,12 @@ func Check(repo string, raw []byte, r Request) (Report, error) {
 				kinds[dir] = SourceCandidate
 			}
 		}
-		if r.Published && dir != "." {
+		if r.Published && !p.SameCommit && dir != "." {
 			tagged, err := load("refs/tags/" + root.byDir[dir].Tag)
 			if err != nil {
 				return err
 			}
 			g = tagged
-		}
-		if r.Published && p.SameCommit {
-			if publishedCommit == "" {
-				publishedCommit = g.Commit
-			} else if publishedCommit != g.Commit {
-				return fmt.Errorf("%s: same_commit policy requires one source commit", dir)
-			}
 		}
 		if r.Published {
 			for _, d := range g.closure([]string{dir}) {
@@ -296,7 +291,7 @@ func Check(repo string, raw []byte, r Request) (Report, error) {
 				return err
 			}
 		}
-		if (r.Strict || r.Published) && !r.AllowLegacySums {
+		if (r.Strict || r.Published) && !r.baseline {
 			if err := g.cohortSums(repo, m, upstream); err != nil {
 				if r.Published {
 					return fmt.Errorf("%s: %w", m.Tag, err)

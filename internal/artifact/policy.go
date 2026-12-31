@@ -431,15 +431,14 @@ func Run(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	targets, files, err := Plan(p, *ver, *bundle)
+	r := Report{Scope: "artifact-plan", Commit: commit, Version: *ver, Product: p.Product, PolicySHA256: fmt.Sprintf("%x", sha256.Sum256(raw)), PolicyBlob: source.Blob}
+	if args[0] == "verify" {
+		err = Verify(*repo, *dist, p, *bundle, *mode, &r)
+	} else {
+		r.Targets, r.ExpectedFiles, err = Plan(p, *ver, *bundle)
+	}
 	if err != nil {
 		return err
-	}
-	r := Report{Scope: "artifact-plan", Commit: commit, Version: *ver, Product: p.Product, PolicySHA256: fmt.Sprintf("%x", sha256.Sum256(raw)), PolicyBlob: source.Blob, Targets: targets, ExpectedFiles: files}
-	if args[0] == "verify" {
-		if err := Verify(*repo, *dist, p, *bundle, *mode, &r); err != nil {
-			return err
-		}
 	}
 	return json.NewEncoder(out).Encode(r)
 }

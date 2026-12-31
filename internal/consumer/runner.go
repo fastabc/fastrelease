@@ -133,26 +133,12 @@ func Run(ctx context.Context, repo string, raw []byte, req Request) (out Report,
 	if err != nil {
 		return out, err
 	}
-	if req.MatchGo {
-		req.Targets, err = s.matchGoSelection(ctx, repo, raw, req.Ref, req.Version, req.Published, req.Staged)
-		if err != nil {
-			return out, err
-		}
+	selection := plan.Request{Ref: req.Ref, Version: req.Version, Targets: req.Targets, Published: req.Published, Staged: req.Staged, Strict: (req.Formal || req.TidyOnly) && !req.Published}
+	selection.Targets, err = s.selectSDKs(ctx, repo, raw, pol.Roles, selection, req.MatchGo)
+	if err != nil {
+		return out, err
 	}
-	// All means all SDKs, never the CLI/application release channels.
-	// plan.Check subsequently validates the complete policy and development graph.
-	if len(req.Targets) == 0 {
-		for dir, role := range pol.Roles {
-			if role == "sdk" {
-				req.Targets = append(req.Targets, dir)
-			}
-		}
-		slices.Sort(req.Targets)
-	}
-	if len(req.Targets) == 0 {
-		return out, errors.New("no Go SDK consumer targets")
-	}
-	checked, err := plan.Check(repo, raw, plan.Request{Ref: req.Ref, Version: req.Version, Targets: req.Targets, Published: req.Published, Staged: req.Staged, Strict: (req.Formal || req.TidyOnly) && !req.Published})
+	checked, err := plan.Check(repo, raw, selection)
 	if err != nil {
 		return out, err
 	}
@@ -193,33 +179,24 @@ func Run(ctx context.Context, repo string, raw []byte, req Request) (out Report,
 	if req.TidyOnly {
 		out.Scope = "frozen-tidy-check"
 	}
-	byDir := map[string]frozen{}
-	byPath := map[string]frozen{}
 	trees := map[string]inventory.Snapshot{}
 	for _, ev := range checked.Checked {
 		if pol.Roles[ev.Dir] != "sdk" {
-			return out, fmt.Errorf("%s: independent Go SDK verifier does not verify this role", ev.Dir)
+			return out, fmt.Errorf("%s: expected SDK in consumer closure", ev.Dir)
 		}
-
-		snap, ok := trees[ev.Commit]
-		if !ok {
-			snap, err = inventory.Read(repo, ev.Commit)
+		if _, ok := trees[ev.Commit]; !ok {
+			trees[ev.Commit], err = inventory.Read(repo, ev.Commit)
 			if err != nil {
 				return out, err
 			}
-			trees[ev.Commit] = snap
-		}
-		for _, m := range snap.Modules {
-			if m.Dir == ev.Dir {
-				f := frozen{ev, m, snap}
-				byDir[m.Dir] = f
-				byPath[m.Path] = f
-				break
-			}
 		}
 	}
+	modules, err := indexCohort(checked, trees)
+	if err != nil {
+		return out, err
+	}
 	for _, d := range checked.Targets {
-		if !req.TidyOnly && byDir[d].ev.Fixture == "" && !slices.Contains(pol.BuildOnly, d) {
+		if !req.TidyOnly && modules.byDir[d].ev.Fixture == "" && !slices.Contains(pol.BuildOnly, d) {
 			return out, fmt.Errorf("%s: no trusted independent consumer fixture", d)
 		}
 	}
@@ -227,7 +204,7 @@ func Run(ctx context.Context, repo string, raw []byte, req Request) (out Report,
 	if !req.Published {
 		for sha, tree := range trees {
 			root := filepath.Join(tmp, sha)
-			if err := Materialize(ctx, repo, root, tree); err != nil {
+			if err := inventory.Materialize(ctx, repo, root, tree); err != nil {
 				return out, err
 			}
 			source[sha] = root
@@ -235,31 +212,12 @@ func Run(ctx context.Context, repo string, raw []byte, req Request) (out Report,
 	}
 	pub := map[string]artifact{} // each path checked exactly once in separate, disposable public and direct caches
 	for i, d := range checked.Targets {
-		f := byDir[d]
-		targetDir := filepath.Join(tmp, fmt.Sprintf("target-%d", i))
-		var closure []frozen
-		seen := map[string]bool{}
-		var visit func(frozen) error
-		visit = func(n frozen) error {
-			if seen[n.mod.Path] {
-				return nil
-			}
-			seen[n.mod.Path] = true
-			for dep := range n.mod.Requires {
-				v, ok := byPath[dep]
-				if !ok {
-					return fmt.Errorf("%s: missing frozen closure %s", d, dep)
-				}
-				if err := visit(v); err != nil {
-					return err
-				}
-			}
-			closure = append(closure, n)
-			return nil
-		}
-		if err := visit(f); err != nil {
+		closure, err := modules.closure(d)
+		if err != nil {
 			return out, err
 		}
+		targetDir := filepath.Join(tmp, fmt.Sprintf("target-%d", i))
+		f := modules.byDir[d]
 		result, err := s.verify(ctx, repo, targetDir, source, closure, f, req, pol, pub, supplements[d])
 		if err != nil {
 			return out, fmt.Errorf("%s: %w", d, err)
@@ -348,67 +306,6 @@ func (s sandbox) goVersion(ctx context.Context) (string, error) {
 	return gov, nil
 }
 
-func (s sandbox) matchGoSelection(ctx context.Context, repo string, raw []byte, ref, version string, published, staged bool) ([]string, error) {
-	if !published && !staged {
-		if ref == "" {
-			ref = "HEAD"
-		}
-		return s.matchGoSDKs(ctx, repo, ref, raw)
-	}
-	gov, err := s.goVersion(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var pol policyBits
-	if err = json.Unmarshal(raw, &pol); err != nil {
-		return nil, err
-	}
-	var dirs []string
-	for d, role := range pol.Roles {
-		if role == "sdk" {
-			dirs = append(dirs, d)
-		}
-	}
-	slices.Sort(dirs)
-	matrix, err := plan.GitHubMatrix(repo, raw, plan.MatrixRequest{Ref: ref, Version: version, Role: "sdk", GoFloor: gov, Published: published, Staged: staged, Targets: dirs})
-	if err != nil {
-		return nil, err
-	}
-	var targets []string
-	for _, row := range matrix.Include {
-		targets = append(targets, row.Module)
-	}
-	if len(targets) == 0 {
-		return nil, fmt.Errorf("no SDK modules match Go floor %s", gov)
-	}
-	return targets, nil
-}
-
-func (s sandbox) matchGoSDKs(ctx context.Context, repo, ref string, raw []byte) ([]string, error) {
-	gov, err := s.goVersion(ctx)
-	if err != nil {
-		return nil, err
-	}
-	snap, err := inventory.Read(repo, ref)
-	if err != nil {
-		return nil, err
-	}
-	desc, err := plan.Describe(snap, raw, "")
-	if err != nil {
-		return nil, err
-	}
-	var targets []string
-	for _, m := range desc.Modules {
-		if m.Role == "sdk" && plan.Floor(m.Go) == gov {
-			targets = append(targets, m.Dir)
-		}
-	}
-	slices.Sort(targets)
-	if len(targets) == 0 {
-		return nil, fmt.Errorf("no SDK modules match Go floor %s", gov)
-	}
-	return targets, nil
-}
 func (s sandbox) run(ctx context.Context, dir, cache, proxy, skip string, public bool, args ...string) ([]byte, error) {
 	if public {
 		bounded, cancel := context.WithTimeout(ctx, 2*time.Minute)

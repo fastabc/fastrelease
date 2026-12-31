@@ -2,6 +2,7 @@ package releasecontrol
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"net/http"
@@ -292,7 +293,10 @@ func TestReleaseChannelResponse(t *testing.T) {
 			w.WriteHeader(tc.code)
 			fmt.Fprint(w, tc.body)
 		}))
-		got := checkRelease(sv.Client(), sv.URL, ver, ver+" (SDK)", ver, tc.digest)
+		get := func(ctx context.Context, endpoint string, dst any) error {
+			return readGitHubURL(ctx, sv.Client(), sv.URL+"/"+endpoint, dst)
+		}
+		got, _, _ := releaseReadback(t.Context(), get, "example/kit", ver, ver+" (SDK)", ver, tc.digest, nil, "")
 		sv.Close()
 		if got != tc.want {
 			t.Fatalf("%d got %s, want %s", tc.code, got, tc.want)

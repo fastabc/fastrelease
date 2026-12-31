@@ -40,7 +40,7 @@ func (g *graph) development() error {
 		}
 	}
 	for _, m := range g.Modules {
-		if publishable(m.Role) && (m.Toolchain != "" || m.Excludes != 0) {
+		if PublishableRole(m.Role) && (m.Toolchain != "" || m.Excludes != 0) {
 			return fmt.Errorf("%s: toolchain/exclude override not permitted", m.Dir)
 		}
 		if !version.IsValid(Floor(m.Go)) || strings.ContainsAny(m.Go, "abcdefghijklmnopqrstuvwxyz") {
@@ -56,7 +56,7 @@ func (g *graph) development() error {
 				local[name] = true
 				continue
 			}
-			if !known || local[name] || r.Old.Version != "" || r.New.Version != "" || !relative || path.Join(m.Dir, to) != dir || (publishable(m.Role) && !publishable(p.Roles[dir])) {
+			if !known || local[name] || r.Old.Version != "" || r.New.Version != "" || !relative || path.Join(m.Dir, to) != dir || (PublishableRole(m.Role) && !PublishableRole(p.Roles[dir])) {
 				return fmt.Errorf("%s: invalid local replace for %s", m.Dir, name)
 			}
 			local[name] = true
@@ -118,10 +118,10 @@ func ValidateReleaseManifests(s inventory.Snapshot, rawPolicy []byte, version st
 	if err := g.development(); err != nil {
 		return err
 	}
-	if len(g.sdk) == 0 {
+	if len(g.publishable) == 0 {
 		return fmt.Errorf("no Go release targets in policy")
 	}
-	for _, dir := range g.sdk {
+	for _, dir := range g.publishable {
 		if err := g.strict(g.byDir[dir], version); err != nil {
 			return err
 		}

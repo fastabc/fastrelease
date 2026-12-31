@@ -2,6 +2,7 @@ package consumer
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -17,7 +18,6 @@ import (
 // only the existing frozen source/independent consumer gates are composed.
 type QualifyRequest struct {
 	Request
-	PolicyBlob string
 	SourceMode bool
 }
 
@@ -37,6 +37,9 @@ func Qualify(ctx context.Context, repo string, raw []byte, q QualifyRequest) (ou
 	}
 	if r.PrivateOrigin != nil || r.TidyOnly || len(r.Evidence) != 0 || r.EvidenceSHA256 != "" {
 		return out, errors.New("qualify generates its own evidence and supports only public consumer qualification")
+	}
+	if r.Published && r.Staged {
+		return out, errors.New("published and staged qualification are mutually exclusive")
 	}
 	if q.SourceMode && (r.Published || r.Staged) {
 		return out, errors.New("source-mode cannot qualify published or staged releases")
@@ -63,7 +66,6 @@ func Qualify(ctx context.Context, repo string, raw []byte, q QualifyRequest) (ou
 		}
 	}
 	r.Formal = !q.SourceMode && !r.Published
-	r.PolicyBlob = q.PolicyBlob
 	tmp, err := os.MkdirTemp("", "fastrelease-qualify-*")
 	if err != nil {
 		return out, err
@@ -83,26 +85,18 @@ func Qualify(ctx context.Context, repo string, raw []byte, q QualifyRequest) (ou
 			if err != nil {
 				return out, err
 			}
-			if r.MatchGo {
-				if len(r.Targets) > 0 {
-					return out, errors.New("match-go cannot be combined with target")
-				}
-				r.Targets, err = s.matchGoSDKs(ctx, repo, r.Ref, raw)
-				if err != nil {
-					return out, err
-				}
-				r.MatchGo = false
+			var pol policyBits
+			if err := json.Unmarshal(raw, &pol); err != nil {
+				return out, err
 			}
-			if len(r.Targets) == 0 {
-				matrix, err := plan.GitHubMatrix(repo, raw, plan.MatrixRequest{Ref: r.Ref, Version: r.Version, Role: "sdk"})
-				if err != nil {
-					return out, err
-				}
-				for _, row := range matrix.Include {
-					r.Targets = append(r.Targets, row.Module)
-				}
+			selection := plan.Request{Ref: r.Ref, Version: r.Version, Targets: r.Targets, Strict: true}
+			r.Targets, err = s.selectSDKs(ctx, repo, raw, pol.Roles, selection, r.MatchGo)
+			if err != nil {
+				return out, err
 			}
-			checked, err := plan.Check(repo, raw, plan.Request{Ref: r.Ref, Version: r.Version, Strict: true, Targets: r.Targets})
+			r.MatchGo = false
+			selection.Targets = r.Targets
+			checked, err := plan.Check(repo, raw, selection)
 			if err != nil {
 				return out, err
 			}

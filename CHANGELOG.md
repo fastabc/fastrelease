@@ -12,10 +12,17 @@
 
 ### Changed
 
+- Require an independently pinned full-ref attestation per CI run and numbered, ordered steps in both offline and live evidence. Collection produces a draft. Live checks compare each complete step list.
+- Build FastRelease archives in an empty directory and verify them with the shared artifact rules. Release retries compare metadata and existing asset bytes, fill only missing draft assets and read back the published set.
+
 - Root SDK Release titles default to the bare version; independent CLI titles keep the CLI suffix.
 - All project-specific builds, service tests, signing keys, GitHub write authority and native platform checks remain with the consumer. No real release mutations are performed by FastRelease.
 
 ### Fixed
+
+- Freeze source before policy selection, reject conflicting selectors including `--target all`, and allow published SDK matrices to run before unrelated CLI tags exist.
+- Reject external local replacements and incomplete Go module listings during prefetch. Use the same frozen dependency traversal for consumer verification and checksum evidence.
+- Read release notes from the frozen CHANGELOG and ignore headings inside code fences.
 
 - Retry transient public Go downloads per module with bounded attempts. External checksum evidence prefers direct VCS and falls back to the official Go proxy, with SumDB required on both routes. Exact published SDK provenance still requires both independent sources; integrity or trust failures fail closed. Warm the ordinary consumer cache from independently authenticated module ZIPs instead of repeating network downloads.
 

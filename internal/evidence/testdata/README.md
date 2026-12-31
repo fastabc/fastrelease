@@ -10,16 +10,26 @@ go run ./cmd/fastrelease ci-evidence \
   --evidence internal/evidence/testdata/sample-push.evidence.json
 ```
 
-The default is offline; the observations are not self-authenticating. This legacy example reports `ref_scope: legacy-supplied-full-ref-unverified` and cannot be promoted to live evidence. GitHub's run API exposes only `head_branch`: it cannot distinguish a push of `refs/heads/main` from `refs/tags/main` at the same SHA. Current branch/tag lookups cannot reconstruct historical event type.
+The offline check reports `supplied-ci-observations-only` and
+`independently-pinned-supplied-full-ref-attestations`. Both offline and live
+verification require a pinned full-ref attestation for every run. The digest
+binds the supplied observation to the policy. It cannot authenticate its source.
 
-`ci-evidence collect --policy FILE --github` reads only recorded run IDs and paginated attempt jobs. It marks `ref_proof: policy-ref-short-name-corroborated`; the full ref comes from the policy, and collection does not attest checkout SHAs or test cases. Step observations retain the platform's `number`, display name, status and conclusion in their original order. Numbered observations must match the complete ordered job step list when read back. Repeated names are allowed only for non-required steps with distinct ordered numbers; a required name must identify exactly one step. Legacy unnumbered observations can corroborate their supplied ordered subset only when the remote step display names are all unique.
+`ci-evidence collect --policy FILE --github` reads pinned run IDs and paginated
+attempt jobs. The resulting draft has `ref_proof: policy-ref-short-name-corroborated`.
+GitHub exposes the same short name for `refs/heads/master` and `refs/tags/master`.
+A current ref lookup cannot reconstruct the event. Supply independent checkout
+and test observations where required. Keep each job's complete ordered list of
+steps, including positive, strictly increasing platform numbers, display names,
+statuses and conclusions. Live readback compares every step. Each required
+name must identify exactly one step. Non-required names may repeat.
 
 For new evidence, independently obtain and review the workflow event's full ref (for example from a trusted capture of `github.ref` and exact run identity). Normalize the observation to this object, with keys in this order:
 
 ```json
-{"repository":"example/sdk","run_id":1000000001,"attempt":1,"sha":"a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","ref":"refs/heads/main","workflow":".github/workflows/ci.yml","event":"push"}
+{"repository":"example/sdk","run_id":1000000001,"attempt":1,"sha":"a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","ref":"refs/heads/master","workflow":".github/workflows/ci.yml","event":"push"}
 ```
 
-Pin the lowercase SHA-256 of the compact UTF-8 object bytes (Go JSON encoding, no trailing newline) in the **reviewed policy** lane's `ref_attestation_sha256`. Supply the object in the corresponding run as `ref_attestation` with `ref_proof: supplied-full-ref-attestation`. Do not derive the hash from an untrusted bundle or merely copy the collector's guessed namespace. The tool verifies exact identity and digest binding, not the authenticity of independently supplied event observations. The strict live `--github` check now requires every lane to have that pinned attestation and corroborates only what the API can prove: repository, workflow, event, short ref name, head SHA, latest attempt and every supplied job/step. A newly started attempt invalidates an old bundle when checked live. A run may still change after observation. Never trust a bundle or policy authored by an untrusted workflow as release authorization.
+Pin the lowercase SHA-256 of the compact UTF-8 object bytes (Go JSON encoding, no trailing newline) in the **reviewed policy** lane's `ref_attestation_sha256`. Supply the object in the corresponding run as `ref_attestation` with `ref_proof: supplied-full-ref-attestation`. Do not derive the hash from an untrusted bundle or merely copy the collector's guessed namespace. The tool verifies exact identity and digest binding, not the authenticity of independently supplied event observations. The live `--github` check corroborates repository, workflow, event, short ref name, head SHA, latest attempt and every supplied job/step. A newly started attempt invalidates an old bundle when checked live. A run may still change after observation. Never trust a bundle or policy authored by an untrusted workflow as release authorization.
 
 Additional runs are opt-in lanes, each with its own run ID, latest attempt, workflow, event, full ref, jobs and steps; all must share the exact approved repository and SHA. For cross-repo testing, pin other repositories in `jobs[].peers` (same `{repository,sha}` shape), record each job's actual `checkouts`, list exact required test names in `jobs[].tests` in policy, and provide matching successful test events in the observed job's `tests`. Multiple jobs/runs must not share mutable artifacts to claim checkout/test evidence. No push, rerun, sign, deployment or release is implied by either success scope.

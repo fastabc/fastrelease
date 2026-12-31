@@ -23,22 +23,26 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/fastabc/fastrelease/internal/artifact"
+	"github.com/fastabc/fastrelease/internal/inventory"
+	"github.com/fastabc/fastrelease/internal/releasedocs"
+	"golang.org/x/mod/semver"
 )
 
-type target struct {
-	goos, goarch, ext string
+// Use one matrix for packaging, static verification and native smoke.
+func distribution() artifact.Policy {
+	cgo := "0"
+	const module = "github.com/fastabc/fastrelease"
+	return artifact.Policy{Product: "fastrelease", Checksums: "SHA256SUMS", Variants: []artifact.Variant{{
+		Role: "cli", OS: []string{"darwin", "linux", "windows"}, Arch: []string{"amd64", "arm64"}, Format: "auto",
+		Binary: "{base}/{product}{binary_ext}",
+		Files:  []string{"{binary}", "{base}/LICENSE", "{base}/README.md", "{base}/README.zh.md"},
+		// -buildvcs=false builds have no VCS version. The CLI version is
+		// checked separately by smoke on the native runner.
+		BuildInfo: &artifact.BuildInfoPolicy{Path: module + "/cmd/fastrelease", Module: module, Version: "(devel)", CGO: &cgo},
+	}}}
 }
-
-var targets = []target{
-	{"darwin", "amd64", "tar.gz"},
-	{"darwin", "arm64", "tar.gz"},
-	{"linux", "amd64", "tar.gz"},
-	{"linux", "arm64", "tar.gz"},
-	{"windows", "amd64", "zip"},
-	{"windows", "arm64", "zip"},
-}
-
-var docFiles = []string{"LICENSE", "README.md", "README.zh.md"}
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -60,8 +64,8 @@ func run(args []string) error {
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
-	if fs.NArg() != 0 || *ver == "" || !strings.HasPrefix(*ver, "v") || strings.ContainsAny(*ver, "/\\ \t\n") {
-		return errors.New("valid --version with v prefix is required")
+	if fs.NArg() != 0 || !semver.IsValid(*ver) || semver.Canonical(*ver) != *ver {
+		return errors.New("canonical --version with v prefix is required")
 	}
 	switch cmd {
 	case "build":
@@ -75,17 +79,6 @@ func run(args []string) error {
 	default:
 		return fmt.Errorf("unknown subcommand %q", cmd)
 	}
-}
-
-func archiveName(ver string, t target) string {
-	return fmt.Sprintf("fastrelease_%s_%s_%s.%s", ver, t.goos, t.goarch, t.ext)
-}
-
-func binaryName(goos string) string {
-	if goos == "windows" {
-		return "fastrelease.exe"
-	}
-	return "fastrelease"
 }
 
 func commitEpoch() (time.Time, error) {
@@ -112,16 +105,20 @@ func build(ver, outDir string) error {
 	if err != nil {
 		return err
 	}
-	for _, doc := range docFiles {
-		if _, err := os.Stat(doc); err != nil {
-			return fmt.Errorf("required release file %s: %w", doc, err)
-		}
-	}
-	if err := os.RemoveAll(outDir); err != nil {
+	p := distribution()
+	targets, _, err := artifact.Plan(p, ver, false)
+	if err != nil {
 		return err
 	}
 	if err := os.MkdirAll(outDir, 0755); err != nil {
 		return err
+	}
+	st, err := os.Lstat(outDir)
+	if err != nil || !st.IsDir() {
+		return errors.New("expected a real output directory")
+	}
+	if entries, err := os.ReadDir(outDir); err != nil || len(entries) != 0 {
+		return errors.New("build requires an empty output directory")
 	}
 	stage, err := os.MkdirTemp("", "fastrelease-dist-*")
 	if err != nil {
@@ -131,8 +128,8 @@ func build(ver, outDir string) error {
 
 	var sumLines []string
 	for _, t := range targets {
-		binFile := binaryName(t.goos)
-		binPath := filepath.Join(stage, t.goos+"-"+t.goarch, binFile)
+		binFile := filepath.Base(t.Binary)
+		binPath := filepath.Join(stage, t.OS+"-"+t.Arch, binFile)
 		if err := os.MkdirAll(filepath.Dir(binPath), 0755); err != nil {
 			return err
 		}
@@ -141,21 +138,23 @@ func build(ver, outDir string) error {
 			"CGO_ENABLED=0",
 			"GOWORK=off",
 			"GOTOOLCHAIN=local",
-			"GOOS="+t.goos,
-			"GOARCH="+t.goarch,
+			"GOOS="+t.OS,
+			"GOARCH="+t.Arch,
 		)
 		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("build %s/%s: %w\n%s", t.goos, t.goarch, err, out)
+			return fmt.Errorf("build %s/%s: %w\n%s", t.OS, t.Arch, err, out)
 		}
-		name := archiveName(ver, t)
+		name := t.Archive
 		dst := filepath.Join(outDir, name)
-		root := strings.TrimSuffix(name, "."+t.ext)
-		entries := []archiveEntry{{name: root + "/" + binFile, src: binPath, mode: 0755}}
-		for _, doc := range docFiles {
-			entries = append(entries, archiveEntry{name: root + "/" + doc, src: doc, mode: 0644})
+		var entries []archiveEntry
+		for _, member := range t.Files {
+			entry := archiveEntry{name: member, src: filepath.Base(member), mode: 0644}
+			if member == t.Binary {
+				entry.src, entry.mode = binPath, 0755
+			}
+			entries = append(entries, entry)
 		}
-		slices.SortFunc(entries, func(a, b archiveEntry) int { return strings.Compare(a.name, b.name) })
-		if t.ext == "tar.gz" {
+		if t.Format == "tar.gz" {
 			err = writeTarGz(dst, entries, mtime)
 		} else {
 			err = writeZip(dst, entries, mtime)
@@ -169,7 +168,12 @@ func build(ver, outDir string) error {
 		}
 		sumLines = append(sumLines, fmt.Sprintf("%s  %s\n", digest, name))
 	}
-	return os.WriteFile(filepath.Join(outDir, "SHA256SUMS"), []byte(strings.Join(sumLines, "")), 0644)
+	f, err := os.OpenFile(filepath.Join(outDir, p.Checksums), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(f, strings.Join(sumLines, ""))
+	return errors.Join(err, f.Close())
 }
 
 type archiveEntry struct {
@@ -178,7 +182,7 @@ type archiveEntry struct {
 }
 
 func writeTarGz(dst string, entries []archiveEntry, mtime time.Time) error {
-	f, err := os.Create(dst)
+	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
 	if err != nil {
 		return err
 	}
@@ -220,7 +224,7 @@ func writeTarGz(dst string, entries []archiveEntry, mtime time.Time) error {
 }
 
 func writeZip(dst string, entries []archiveEntry, mtime time.Time) error {
-	f, err := os.Create(dst)
+	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
 	if err != nil {
 		return err
 	}
@@ -265,126 +269,32 @@ func fileSHA256(p string) (string, error) {
 }
 
 func verify(ver, outDir string) error {
-	wantFiles := map[string]target{}
-	for _, t := range targets {
-		wantFiles[archiveName(ver, t)] = t
-	}
-	entries, err := os.ReadDir(outDir)
+	commit, err := inventory.Resolve(".", "HEAD")
 	if err != nil {
 		return err
 	}
-	gotNames := map[string]bool{}
-	for _, e := range entries {
-		gotNames[e.Name()] = true
-	}
-	if len(gotNames) != len(wantFiles)+1 || !gotNames["SHA256SUMS"] {
-		return fmt.Errorf("unexpected artifact directory contents (%d files)", len(gotNames))
-	}
-	raw, err := os.ReadFile(filepath.Join(outDir, "SHA256SUMS"))
-	if err != nil {
-		return err
-	}
-	checked := map[string]bool{}
-	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
-		f := strings.Fields(line)
-		if len(f) != 2 || len(f[0]) != 64 {
-			return fmt.Errorf("malformed SHA256SUMS line: %q", line)
-		}
-		t, ok := wantFiles[f[1]]
-		if !ok || checked[f[1]] {
-			return fmt.Errorf("unexpected or duplicate SHA256SUMS entry %q", f[1])
-		}
-		actual, err := fileSHA256(filepath.Join(outDir, f[1]))
-		if err != nil {
-			return err
-		}
-		if actual != f[0] {
-			return fmt.Errorf("%s: sha256 mismatch: got %s, want %s", f[1], actual, f[0])
-		}
-		if err := verifyArchiveMembers(filepath.Join(outDir, f[1]), ver, t); err != nil {
-			return err
-		}
-		checked[f[1]] = true
-	}
-	if len(checked) != len(wantFiles) {
-		return fmt.Errorf("verified %d archives, want %d", len(checked), len(wantFiles))
-	}
-	return nil
-}
-
-func verifyArchiveMembers(p, ver string, t target) error {
-	root := strings.TrimSuffix(archiveName(ver, t), "."+t.ext)
-	want := []string{root + "/" + binaryName(t.goos)}
-	for _, doc := range docFiles {
-		want = append(want, root+"/"+doc)
-	}
-	slices.Sort(want)
-	var got []string
-	if t.ext == "tar.gz" {
-		f, err := os.Open(p)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		gr, err := gzip.NewReader(f)
-		if err != nil {
-			return err
-		}
-		defer gr.Close()
-		tr := tar.NewReader(gr)
-		for {
-			h, err := tr.Next()
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			if err != nil {
-				return err
-			}
-			if h.Size == 0 {
-				return fmt.Errorf("%s: empty archive member %s", p, h.Name)
-			}
-			got = append(got, h.Name)
-		}
-	} else {
-		zr, err := zip.OpenReader(p)
-		if err != nil {
-			return err
-		}
-		defer zr.Close()
-		for _, f := range zr.File {
-			if f.UncompressedSize64 == 0 {
-				return fmt.Errorf("%s: empty archive member %s", p, f.Name)
-			}
-			got = append(got, f.Name)
-		}
-	}
-	slices.Sort(got)
-	if !slices.Equal(got, want) {
-		return fmt.Errorf("%s: members=%v, want %v", p, got, want)
-	}
-	return nil
+	return artifact.Verify(".", outDir, distribution(), false, "", &artifact.Report{Commit: commit, Version: ver})
 }
 
 func smoke(ver, outDir, expectVer string) error {
-	var host *target
-	for i := range targets {
-		if targets[i].goos == runtime.GOOS && targets[i].goarch == runtime.GOARCH {
-			host = &targets[i]
-			break
-		}
+	targets, _, err := artifact.Plan(distribution(), ver, false)
+	if err != nil {
+		return err
 	}
-	if host == nil {
+	i := slices.IndexFunc(targets, func(t artifact.Target) bool { return t.OS == runtime.GOOS && t.Arch == runtime.GOARCH })
+	if i < 0 {
 		return fmt.Errorf("no release archive matches host %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
+	host := targets[i]
 	tmp, err := os.MkdirTemp("", "fastrelease-smoke-*")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	arch := filepath.Join(outDir, archiveName(ver, *host))
-	binRel := strings.TrimSuffix(archiveName(ver, *host), "."+host.ext) + "/" + binaryName(host.goos)
-	binPath := filepath.Join(tmp, binaryName(host.goos))
-	if host.ext == "tar.gz" {
+	arch := filepath.Join(outDir, host.Archive)
+	binRel := host.Binary
+	binPath := filepath.Join(tmp, filepath.Base(binRel))
+	if host.Format == "tar.gz" {
 		f, err := os.Open(arch)
 		if err != nil {
 			return err
@@ -461,36 +371,14 @@ func smoke(ver, outDir, expectVer string) error {
 }
 
 func notes(ver, file string) error {
-	raw, err := os.ReadFile(file)
+	text, err := releasedocs.ChangelogSection(".", "HEAD", file, ver)
 	if err != nil {
 		return err
 	}
-	lines := strings.Split(string(raw), "\n")
-	prefix := "## [" + ver + "]"
-	matches := 0
-	var body []string
-	capturing := false
-	for _, line := range lines {
-		if strings.HasPrefix(line, "## ") {
-			if strings.HasPrefix(line, prefix) && (len(line) == len(prefix) || line[len(prefix)] == ' ') {
-				matches++
-				if strings.Contains(strings.ToLower(line), "release candidate") {
-					return fmt.Errorf("%s heading still marks release candidate: %s", ver, line)
-				}
-				capturing = true
-				body = append(body, line)
-				continue
-			}
-			capturing = false
-		}
-		if capturing {
-			body = append(body, line)
-		}
+	heading, _, _ := strings.Cut(text, "\n")
+	if !strings.HasPrefix(heading, "## ["+ver+"]") || strings.Contains(strings.ToLower(heading), "release candidate") {
+		return fmt.Errorf("invalid or candidate release heading for %s", ver)
 	}
-	if matches != 1 {
-		return fmt.Errorf("expected exactly one CHANGELOG section for %s, found %d", ver, matches)
-	}
-	text := strings.TrimSpace(strings.Join(body, "\n")) + "\n"
 	if strings.Contains(text, "No release is asserted") || len(strings.Split(strings.TrimSpace(text), "\n")) < 3 {
 		return fmt.Errorf("CHANGELOG section for %s is incomplete or marked unreleased", ver)
 	}

@@ -58,6 +58,24 @@ func findVersion(lines []mdLine, v string) (versionSection, error) {
 	return s, nil
 }
 
+// ChangelogSection returns the original version heading and body from a
+// frozen tree for producers that publish the complete section verbatim.
+func ChangelogSection(repo, ref, file, version string) (string, error) {
+	t, err := openTree(repo, ref)
+	if err != nil {
+		return "", err
+	}
+	lines, err := t.lines(file)
+	if err != nil {
+		return "", err
+	}
+	section, err := findVersion(lines, version)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(joinLines(lines[section.start:section.end])) + "\n", nil
+}
+
 func latestVersion(lines []mdLine) string {
 	for _, l := range lines {
 		if l.level == 2 {

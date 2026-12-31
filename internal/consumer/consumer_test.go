@@ -12,7 +12,31 @@ import (
 
 	"github.com/fastabc/fastrelease/internal/inventory"
 	"github.com/fastabc/fastrelease/internal/plan"
+	"golang.org/x/mod/module"
 )
+
+// Keep every fixture independent of host credentials and signing defaults.
+func fixtureGit(t *testing.T, dir string) func(...string) {
+	t.Helper()
+	git := func(args ...string) {
+		t.Helper()
+		c := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		c.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@example.test", "GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@example.test")
+		if b, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, b)
+		}
+	}
+	git("init", "-q")
+	return git
+}
+
+func testGoBinary() string {
+	bin := filepath.Join(runtime.GOROOT(), "bin", "go")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	return bin
+}
 
 func TestRequireExplicitTrustAndNetwork(t *testing.T) {
 	for _, r := range []Request{{}, {TrustFixtures: true, Published: true, Version: "v1.0.0"}, {TrustFixtures: true, Version: "v1.0.0", Network: true}} {
@@ -39,18 +63,8 @@ func TestOriginRequiresIndependentMatchingEvidence(t *testing.T) {
 }
 func TestFrozenConsumer(t *testing.T) {
 	dir := t.TempDir()
-	git := func(a ...string) {
-		c := exec.Command("git", append([]string{"-C", dir}, a...)...)
-		c.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@example.test", "GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@example.test")
-		if b, e := c.CombinedOutput(); e != nil {
-			t.Fatalf("%s: %v", b, e)
-		}
-	}
-	git("init", "-q")
-	bin := filepath.Join(runtime.GOROOT(), "bin", "go")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
+	git := fixtureGit(t, dir)
+	bin := testGoBinary()
 	goVer := strings.TrimPrefix(runtime.Version(), "go")
 	var e error
 	for name, data := range map[string]string{"go.mod": "module example.net/engine\n\ngo " + goVer + "\n", "engine.go": "package engine\nconst Version=2\n", "tools/testdata/gate_test.go": "package gate_test\nimport(\"testing\";\"example.net/engine\")\nfunc TestGate(t *testing.T){if engine.Version!=2{t.Fatal(engine.Version)}}\n"} {
@@ -151,19 +165,8 @@ func TestReviewedFixtureDirectRequirements(t *testing.T) {
 
 func TestCandidateCohortSumValidationAndBuildOnly(t *testing.T) {
 	dir := t.TempDir()
-	git := func(a ...string) {
-		t.Helper()
-		c := exec.Command("git", append([]string{"-C", dir}, a...)...)
-		c.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@example.test", "GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@example.test")
-		if b, e := c.CombinedOutput(); e != nil {
-			t.Fatalf("%s: %v", b, e)
-		}
-	}
-	git("init", "-q")
-	bin := filepath.Join(runtime.GOROOT(), "bin", "go")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
+	git := fixtureGit(t, dir)
+	bin := testGoBinary()
 	goVer := strings.TrimPrefix(runtime.Version(), "go")
 	for name, data := range map[string]string{
 		"go.mod":                       "module example.net/engine\n\ngo " + goVer + "\n",
@@ -246,19 +249,8 @@ func TestCandidateCohortSumValidationAndBuildOnly(t *testing.T) {
 
 func TestMatchGoPrefetchAndSiblingGoModSums(t *testing.T) {
 	dir := t.TempDir()
-	git := func(a ...string) {
-		t.Helper()
-		c := exec.Command("git", append([]string{"-C", dir}, a...)...)
-		c.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@example.test", "GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@example.test")
-		if b, e := c.CombinedOutput(); e != nil {
-			t.Fatalf("%s: %v", b, e)
-		}
-	}
-	git("init", "-q")
-	bin := filepath.Join(runtime.GOROOT(), "bin", "go")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
+	git := fixtureGit(t, dir)
+	bin := testGoBinary()
 	goVer := strings.TrimPrefix(runtime.Version(), "go")
 	otherGo := "1.24.0"
 	if goVer == "1.24.0" {
@@ -349,19 +341,8 @@ func TestMatchGoPrefetchAndSiblingGoModSums(t *testing.T) {
 
 func TestPrefetchBaselineLegacySumsAndNewModule(t *testing.T) {
 	dir := t.TempDir()
-	git := func(a ...string) {
-		t.Helper()
-		c := exec.Command("git", append([]string{"-C", dir}, a...)...)
-		c.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@example.test", "GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@example.test")
-		if out, err := c.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v: %s", a, err, out)
-		}
-	}
-	bin := filepath.Join(runtime.GOROOT(), "bin", "go")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
-	git("init", "-q")
+	git := fixtureGit(t, dir)
+	bin := testGoBinary()
 	for name, body := range map[string]string{
 		"go.mod":         "module example.net/prebase\n\ngo 1.25.0\n",
 		"root.go":        "package prebase\n\nconst V = 1\n",
@@ -396,5 +377,35 @@ func TestPrefetchBaselineLegacySumsAndNewModule(t *testing.T) {
 	}
 	if rep.BaseVersion != "v0.1.0" || len(rep.Targets) != 3 {
 		t.Fatalf("unexpected prefetch report: %+v", rep)
+	}
+}
+
+func TestPrefetchRejectsExternalWorkspaceReplace(t *testing.T) {
+	repo := t.TempDir()
+	git := fixtureGit(t, repo)
+	mod := "module example.org/sdk\n\ngo 1.25.0\n\nrequire example.org/ext v1.0.0\nreplace example.org/ext => ../outside\n"
+	if err := write(filepath.Join(repo, "go.mod"), []byte(mod)); err != nil {
+		t.Fatal(err)
+	}
+	git("add", ".")
+	git("commit", "-qm", "metadata-only replacement")
+	raw := []byte(`{"module":"example.org/sdk","roles":{".":"sdk"},"development_external_replaces":{".":["example.org/ext"]}}`)
+	if _, err := plan.Check(repo, raw, plan.Request{}); err != nil {
+		t.Fatalf("development inventory: %v", err)
+	}
+	t.Setenv("GOPROXY", "off")
+	_, err := Prefetch(t.Context(), repo, raw, PrefetchRequest{Network: true, GoBinary: testGoBinary()})
+	if err == nil || !strings.Contains(err.Error(), "prefetch refuses external replacement") || strings.Contains(err.Error(), "outside") {
+		t.Fatalf("expected refusal before Go dependency resolution, got %v", err)
+	}
+}
+
+func TestPrefetchRejectsPartialModuleList(t *testing.T) {
+	const main = `{"Path":"example.org/sdk","Main":true}`
+	const dep = `{"Path":"example.org/lib","Version":"v1.0.0"}`
+	for _, stream := range []string{"", dep, main + dep + `{"Path":`, main + "null", main + main, main + `{"Path":"example.org/other"}`} {
+		if err := recordExternalModules([]byte(stream), func(string) bool { return false }, map[module.Version]bool{}); err == nil {
+			t.Errorf("accepted malformed module list %q", stream)
+		}
 	}
 }

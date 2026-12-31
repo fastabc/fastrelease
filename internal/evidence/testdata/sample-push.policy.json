@@ -75,7 +75,8 @@
             "Verify native Identity wire contract and OpenAPI"
           ]
         }
-      ]
+      ],
+      "ref_attestation_sha256": "0d9f0128b2794687f9891af5dff68435a290eff5041fa8fa626333fd23b17b45"
     }
   ]
 }
