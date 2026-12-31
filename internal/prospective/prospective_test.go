@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fastabc/fastrelease/internal/consumer"
 	"github.com/fastabc/fastrelease/internal/plan"
 	"golang.org/x/mod/module"
 	"golang.org/x/mod/sumdb/dirhash"
@@ -299,8 +298,7 @@ func TestPublishedArchiveParityOptIn(t *testing.T) {
 	cmd := exec.CommandContext(ctx, bin, "mod", "download", "-json", mv.Path+"@"+mv.Version)
 	cmd.Dir = t.TempDir()
 	cache := t.TempDir()
-	t.Cleanup(func() { consumer.Cleanup(cache) })
-	cmd.Env = append(os.Environ(), "GOENV=off", "GOWORK=off", "GOTOOLCHAIN=local", "GOFLAGS=",
+	cmd.Env = append(os.Environ(), "GOENV=off", "GOWORK=off", "GOTOOLCHAIN=local", "GOFLAGS=-modcacherw",
 		"GOPROXY=https://proxy.golang.org", "GONOPROXY=none", "GOPRIVATE=", "GONOSUMDB=none",
 		"GOSUMDB=sum.golang.org", "GOMODCACHE="+cache)
 	b, err := cmd.Output()

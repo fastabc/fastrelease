@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -46,29 +45,35 @@ type State struct {
 	Next            string `json:"next"`
 }
 type Report struct {
-	Action       string     `json:"action"`
-	Scope        string     `json:"scope"`
-	Repository   string     `json:"repository"`
-	Origin       string     `json:"origin_identity"`
-	PolicySHA256 string     `json:"policy_sha256"`
-	PolicyBlob   string     `json:"policy_blob,omitempty"`
-	Binding      string     `json:"preview_sha256"`
-	Channel      string     `json:"channel"`
-	Release      string     `json:"github_release_readback"`
-	Publishable  bool       `json:"authorized_to_write"`
-	Gates        []string   `json:"required_gates,omitempty"`
-	Targets      []State    `json:"targets"`
-	Batches      [][]string `json:"ordered_tag_batches"`
+	Action         string     `json:"action"`
+	Scope          string     `json:"scope"`
+	Repository     string     `json:"repository"`
+	Origin         string     `json:"origin_identity"`
+	PolicySHA256   string     `json:"policy_sha256"`
+	PolicyBlob     string     `json:"policy_blob,omitempty"`
+	Binding        string     `json:"preview_sha256"`
+	Channel        string     `json:"channel"`
+	Release        string     `json:"github_release_readback"`
+	ReleaseTitle   string     `json:"expected_release_title,omitempty"`
+	ReleaseAssets  string     `json:"github_release_assets,omitempty"`
+	ReleaseLatest  string     `json:"github_release_latest,omitempty"`
+	RemoteProvider string     `json:"remote_provider,omitempty"`
+	Publishable    bool       `json:"authorized_to_write"`
+	Gates          []string   `json:"required_gates,omitempty"`
+	Targets        []State    `json:"targets"`
+	Batches        [][]string `json:"ordered_tag_batches"`
 }
 type options struct {
 	repo, ref, version, tag, policy, signers, principal, base string
 	policyPath, policyRef                                     string
 	stages                                                    string
 	releaseTarget, releaseTitle                               string
+	releaseAssets, releaseLatest                              string
 	targets                                                   []string
 	sshConfig, notes                                          string
 	baseTargets, changes                                      []string
 	remote                                                    bool
+	authenticated                                             bool
 }
 type observation struct{ state, object, commit string }
 
@@ -348,7 +353,24 @@ func inspect(action string, o options) (Report, error) {
 	}
 	releaseTag := ""
 	title := o.releaseTitle
+	var expectedAssets []expectedAsset
+	if o.authenticated && !o.remote {
+		return r, errors.New("--github-authenticated requires --remote-readback")
+	}
+	if o.releaseLatest != "" && o.releaseLatest != "true" && o.releaseLatest != "false" {
+		return r, errors.New("--release-latest must be true or false")
+	}
 	if action == "publish" {
+		if o.releaseAssets != "" {
+			expectedAssets, err = readAssetPolicy(o.releaseAssets)
+			if err != nil {
+				return r, err
+			}
+			r.ReleaseAssets = "not_read"
+		}
+		if o.releaseLatest != "" {
+			r.ReleaseLatest = "not_read"
+		}
 		if o.releaseTarget == "" {
 			o.releaseTarget = "."
 		}
@@ -373,10 +395,11 @@ func inspect(action string, o options) (Report, error) {
 			return r, errors.New("release target is outside selected closure")
 		}
 		if title == "" {
-			title = path.Base(releaseTag) + " (" + strings.ToUpper(role) + ")"
+			title = defaultReleaseTitle(releaseTag, role)
 		}
+		r.ReleaseTitle = title
 		r.Channel = "github-release:" + role
-	} else if title != "" || o.releaseTarget != "" {
+	} else if title != "" || o.releaseTarget != "" || o.releaseAssets != "" || o.releaseLatest != "" {
 		return r, errors.New("release page options require publish")
 	}
 
@@ -469,14 +492,34 @@ func inspect(action string, o options) (Report, error) {
 		}
 	}
 	var remote map[string]observation
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	client := &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	get := publicGet(client)
+	if o.remote {
+		r.RemoteProvider = "github_public_https"
+		if o.authenticated {
+			r.RemoteProvider = "github_authenticated_api"
+			get = authenticatedGet
+		}
+	}
 	if o.remote && r.Origin == "matched" {
-		remote, _ = readRefs("https://github.com/"+slug+".git", tags, false)
+		if o.authenticated {
+			remote, _ = authenticatedRefs(ctx, get, slug, tags)
+		} else {
+			remote, _ = readRefs("https://github.com/"+slug+".git", tags, false)
+		}
 	}
 	if action == "publish" && o.remote {
 		r.Release = "unknown"
+		if expectedAssets != nil {
+			r.ReleaseAssets = "unknown"
+		}
+		if o.releaseLatest != "" {
+			r.ReleaseLatest = "unknown"
+		}
 		if remote != nil {
-			client := &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-			r.Release = checkRelease(client, "https://api.github.com/repos/"+slug+"/releases/tags/"+url.PathEscape(releaseTag), releaseTag, title, path.Base(releaseTag), noteDigest)
+			r.Release, r.ReleaseAssets, r.ReleaseLatest = releaseReadback(ctx, get, slug, releaseTag, title, path.Base(releaseTag), noteDigest, expectedAssets, o.releaseLatest)
 		}
 	}
 	for i := range r.Targets {
@@ -498,7 +541,7 @@ func inspect(action string, o options) (Report, error) {
 	for _, t := range r.Targets {
 		bound = append(bound, target{t.Tag, t.Commit})
 	}
-	digest, _ := json.Marshal([]any{r.Repository, r.PolicySHA256, r.Action, r.Channel, bound, r.Batches, stageCriteria, releaseTag, title, noteDigest})
+	digest, _ := json.Marshal([]any{r.Repository, r.PolicySHA256, r.Action, r.Channel, bound, r.Batches, stageCriteria, releaseTag, title, noteDigest, expectedAssets, o.releaseLatest})
 	r.Binding = fmt.Sprintf("%x", sha256.Sum256(digest))
 	return r, nil
 }
@@ -524,10 +567,13 @@ func Run(args []string, w, stderr io.Writer) error {
 	f.StringVar(&o.policyPath, "policy-path", "", "reviewed policy file inside a frozen commit of --repo")
 	f.StringVar(&o.policyRef, "policy-ref", "", "commit holding --policy-path (default HEAD)")
 	f.BoolVar(&o.remote, "remote-readback", false, "read public GitHub refs over HTTPS (no checkout credentials)")
+	f.BoolVar(&o.authenticated, "github-authenticated", false, "explicit GET-only gh readback, including private GitHub repositories")
 	f.StringVar(&o.signers, "allowed-signers", "", "trusted OpenSSH allowed signers file")
 	f.StringVar(&o.principal, "principal", "", "expected SSH signing principal")
 	f.StringVar(&o.releaseTarget, "release-target", "", "publish preview: root SDK directory or CLI directory")
 	f.StringVar(&o.releaseTitle, "release-title", "", "exact expected public Release title")
+	f.StringVar(&o.releaseAssets, "release-assets", "", "reviewed JSON {schema:1,assets:[{name,sha256,size}]} (explicit empty array for asset-free SDK)")
+	f.StringVar(&o.releaseLatest, "release-latest", "", "expected Latest status, true or false")
 	f.Func("target", "select a release directory and source closure (repeat)", func(v string) error { o.targets = append(o.targets, v); return nil })
 	f.StringVar(&o.sshConfig, "ssh-config", "", "optional declarative OpenSSH config for origin alias identity; complex configs fail closed")
 	f.StringVar(&o.notes, "release-notes", "", "reviewed expected GitHub SDK release body, compared byte-for-byte")

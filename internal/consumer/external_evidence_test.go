@@ -103,8 +103,8 @@ func TestExternalEvidenceDiscoveryExactVersions(t *testing.T) {
 	if err != nil || len(got) != 2 || got[0].Version != "v1.0.0" || got[1].Version != "v1.1.0" {
 		t.Fatalf("%+v %v", got, err)
 	}
-	s := sandbox{private: "example.org/private"}
-	for _, p := range []string{"example.org/private/sub", "example.net/sdk/sub"} {
+	s := sandbox{private: "example.org/private,github.com/example/PrivateRepo"}
+	for _, p := range []string{"example.org/private/sub", "example.net/sdk/sub", "github.com/EXAMPLE/privaterepo/pkg"} {
 		if _, err := s.publicEvidenceDownload(context.Background(), cache, cache, "example.net/sdk", p, "v1.0.0"); err == nil || !strings.Contains(err.Error(), "private or same-repository") {
 			t.Fatal(err)
 		}

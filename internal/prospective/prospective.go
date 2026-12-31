@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/fastabc/fastrelease/internal/consumer"
 	"github.com/fastabc/fastrelease/internal/inventory"
 	"github.com/fastabc/fastrelease/internal/plan"
 	"golang.org/x/mod/module"
@@ -202,7 +201,7 @@ func candidateParity(ctx context.Context, repo, tmp string, source inventory.Sna
 	if err := os.Mkdir(root, 0700); err != nil {
 		return err
 	}
-	if err := consumer.Materialize(ctx, repo, root, source); err != nil {
+	if err := inventory.Materialize(ctx, repo, root, source); err != nil {
 		return err
 	}
 	for _, m := range modules {

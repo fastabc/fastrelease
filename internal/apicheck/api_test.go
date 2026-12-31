@@ -90,6 +90,10 @@ func makeFakeTools(t *testing.T, failDir string) (goBin, apiDiff string) {
 	goBin = filepath.Join(binDir, "go")
 	apiDiff = filepath.Join(binDir, "apidiff")
 	goScript := `#!/bin/sh
+if [ "$1" = "env" ] && [ "$2" = "GOVERSION" ]; then
+  printf 'go1.26.0\n'
+  exit 0
+fi
 if [ "$1" = "version" ] && [ "$2" = "-m" ]; then
   printf 'path\tgolang.org/x/exp/cmd/apidiff\n'
   printf 'mod\tgolang.org/x/exp\t` + ToolVersion + `\th1:fake=\n'

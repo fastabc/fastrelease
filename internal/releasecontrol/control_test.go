@@ -276,10 +276,13 @@ func TestReleaseChannelResponse(t *testing.T) {
 		code               int
 		body, digest, want string
 	}{
-		{200, `{"tag_name":"v0.1.0","name":"v0.1.0 (SDK)","prerelease":false,"draft":false,"body":"one\ntwo"}`, digest, "metadata_and_notes_match"},
-		{200, `{"tag_name":"v0.1.0","name":"v0.1.0 (SDK)","prerelease":false,"draft":false,"body":"different"}`, digest, "notes_conflict"},
-		{200, `{"tag_name":"v0.1.0","name":"v0.1.0 (SDK)","prerelease":false,"draft":false,"body":"different"}`, "", "metadata_matches_notes_not_verified"},
-		{200, `{"tag_name":"v0.1.0","name":"v0.1.0 (CLI)","prerelease":false,"draft":false,"body":"notes"}`, digest, "metadata_conflict"},
+		{200, `{"id":1,"tag_name":"v0.1.0","name":"v0.1.0 (SDK)","prerelease":false,"draft":false,"body":"one\ntwo"}`, digest, "metadata_and_notes_match"},
+		{200, `{"id":1,"tag_name":"v0.1.0","name":"v0.1.0 (SDK)","prerelease":false,"draft":false,"body":"different"}`, digest, "notes_conflict"},
+		{200, `{"id":1,"tag_name":"v0.1.0","name":"v0.1.0 (SDK)","prerelease":false,"draft":false,"body":"different"}`, "", "metadata_matches_notes_not_verified"},
+		{200, `{"id":1,"tag_name":"v0.1.0","name":"v0.1.0 (CLI)","prerelease":false,"draft":false,"body":"notes"}`, digest, "metadata_conflict"},
+		{200, `{"tag_name":"v0.1.0","name":"v0.1.0 (SDK)","prerelease":false,"draft":false,"body":"one\ntwo"}`, digest, "unknown"},
+		{200, `{"id":0,"tag_name":"v0.1.0","name":"v0.1.0 (SDK)","prerelease":false,"draft":false,"body":"one\ntwo"}`, digest, "unknown"},
+		{200, `{"id":-1,"tag_name":"v0.1.0","name":"v0.1.0 (SDK)","prerelease":false,"draft":false,"body":"one\ntwo"}`, "", "unknown"},
 		{200, `{"tag_name":"v0.1.0"}`, digest, "unknown"}, {404, "", digest, "no_public_release_visible"}, {502, "", digest, "unknown"},
 	} {
 		sv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

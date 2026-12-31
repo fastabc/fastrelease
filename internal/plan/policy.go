@@ -17,6 +17,11 @@ import (
 )
 
 type policy struct {
+	// Optional independent qualification schemas are validated by the command
+	// consuming them. The release policy still rejects unknown top-level keys.
+	Artifacts                   json.RawMessage     `json:"artifacts"`
+	Quality                     json.RawMessage     `json:"quality"`
+	Docs                        json.RawMessage     `json:"docs"`
 	Module                      string              `json:"module"`
 	Roles                       map[string]string   `json:"roles"`
 	PartialFixtures             bool                `json:"partial_fixtures"`

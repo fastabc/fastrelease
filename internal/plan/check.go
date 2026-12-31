@@ -3,6 +3,7 @@ package plan
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/fastabc/fastrelease/internal/inventory"
 )
@@ -11,6 +12,9 @@ type Request struct {
 	Ref, Version, Tag string
 	Targets           []string
 	Strict, Published bool
+	// Staged validates frozen release-ready targets against their already-tagged
+	// predecessors. It never treats an omitted dependency as an unpublished target.
+	Staged bool
 	// Internal baseline-inspection options for api-check and prefetch --base.
 	// Never enabled by the strict/published `fastrelease check` CLI gate.
 	AllowLegacySums       bool
@@ -18,12 +22,18 @@ type Request struct {
 	AllowExtraPolicyRoles bool
 }
 
+const (
+	SourceCandidate = "candidate"
+	SourcePublished = "published-tag"
+)
+
 type Evidence struct {
-	Dir      string `json:"dir"`
-	Tag      string `json:"tag,omitempty"`
-	Commit   string `json:"commit"`
-	Manifest string `json:"go_mod_sha256"`
-	Fixture  string `json:"fixture_blob,omitempty"`
+	SourceKind string `json:"source_kind,omitempty"`
+	Dir        string `json:"dir"`
+	Tag        string `json:"tag,omitempty"`
+	Commit     string `json:"commit"`
+	Manifest   string `json:"go_mod_sha256"`
+	Fixture    string `json:"fixture_blob,omitempty"`
 }
 
 type Report struct {
@@ -38,6 +48,12 @@ type Report struct {
 }
 
 func (r *Request) normalize(p policy) error {
+	if r.Staged {
+		if p.SameCommit || r.Published || r.Tag != "" || r.AllowLegacySums || r.AllowNewTargets || r.AllowExtraPolicyRoles {
+			return errors.New("staged check requires a staged policy, exact version, and explicit candidate source")
+		}
+		r.Strict = true
+	}
 	if r.Published && r.Strict {
 		return errors.New("choose either --strict or --published")
 	}
@@ -104,6 +120,10 @@ func Check(repo string, raw []byte, r Request) (Report, error) {
 	// Several SDK tags often point to the same tree. Freeze each tag once,
 	// then reuse its validated snapshot without consulting the worktree.
 	cache := map[string]*graph{}
+	rootCommit, err := inventory.Resolve(repo, r.Ref)
+	if err != nil {
+		return Report{}, err
+	}
 	load := func(ref string) (*graph, error) {
 		sha, err := inventory.Resolve(repo, ref)
 		if err != nil {
@@ -116,7 +136,9 @@ func Check(repo string, raw []byte, r Request) (Report, error) {
 		if err != nil {
 			return nil, err
 		}
-		g, err := newGraphWithOptions(s, p, r.Version, r.AllowExtraPolicyRoles)
+		// A previously published predecessor may predate modules first
+		// introduced in this stage. Its own modules still need explicit roles.
+		g, err := newGraphWithOptions(s, p, r.Version, r.AllowExtraPolicyRoles || (r.Staged && sha != rootCommit))
 		if err != nil {
 			return nil, err
 		}
@@ -126,7 +148,7 @@ func Check(repo string, raw []byte, r Request) (Report, error) {
 		cache[sha] = g
 		return g, nil
 	}
-	root, err := load(r.Ref)
+	root, err := load(rootCommit)
 	if err != nil {
 		return Report{}, err
 	}
@@ -148,6 +170,9 @@ func Check(repo string, raw []byte, r Request) (Report, error) {
 	if r.Strict {
 		out.Mode = "strict"
 	}
+	if r.Staged {
+		out.Mode = "staged-local-tags-and-candidate"
+	}
 	if r.Published {
 		out.Mode = "published-local-tags"
 	}
@@ -155,6 +180,10 @@ func Check(repo string, raw []byte, r Request) (Report, error) {
 	// need evidence from their own tags, which may be earlier commits.
 	done, visiting := map[string]bool{}, map[string]bool{}
 	source := map[string]*graph{} // snapshot that supplied each checked module
+	kinds := map[string]string{}
+	if len(slices.Compact(slices.Sorted(slices.Values(r.Targets)))) != len(r.Targets) {
+		return Report{}, errors.New("duplicate target")
+	}
 	upstream := func(dir string) *graph {
 		if g := source[dir]; g != nil {
 			return g
@@ -189,6 +218,39 @@ func Check(repo string, raw []byte, r Request) (Report, error) {
 		}
 		visiting[dir] = true
 		g := root
+		if r.Staged {
+			m, ok := root.byDir[dir]
+			if !ok {
+				return fmt.Errorf("%s: absent from frozen candidate inventory", dir)
+			}
+			commit, tagged, err := inventory.ResolveRefOptional(repo, "refs/tags/"+m.Tag)
+			if err != nil {
+				return err
+			}
+			if tagged {
+				g, err = load(commit)
+				if err != nil {
+					return err
+				}
+				taggedMod, exists := g.byDir[dir]
+				if !exists || taggedMod.Path != m.Path || taggedMod.Tag != m.Tag {
+					return fmt.Errorf("%s: tagged module identity differs from candidate", dir)
+				}
+				ancestor, err := inventory.IsAncestor(repo, g.Commit, root.Commit)
+				if err != nil {
+					return err
+				}
+				if !ancestor {
+					return fmt.Errorf("%s: tagged source is not an ancestor of candidate", dir)
+				}
+				kinds[dir] = SourcePublished
+			} else {
+				if !slices.Contains(r.Targets, dir) {
+					return fmt.Errorf("%s: missing predecessor tag %s; explicitly select unpublished targets instead", dir, m.Tag)
+				}
+				kinds[dir] = SourceCandidate
+			}
+		}
 		if r.Published && dir != "." {
 			tagged, err := load("refs/tags/" + root.byDir[dir].Tag)
 			if err != nil {
@@ -215,7 +277,10 @@ func Check(repo string, raw []byte, r Request) (Report, error) {
 				return err
 			}
 			// A staged downstream tag must build on the upstream tag it pins.
-			if r.Published && !p.SameCommit && upstream(dep).Commit != g.Commit {
+			if r.Staged && kinds[dir] == SourcePublished && kinds[dep] != SourcePublished {
+				return fmt.Errorf("%s: published source requires missing published predecessor %s", dir, dep)
+			}
+			if (r.Published || r.Staged) && !p.SameCommit && upstream(dep).Commit != g.Commit {
 				ok, err := inventory.IsAncestor(repo, upstream(dep).Commit, g.Commit)
 				if err != nil {
 					return err
@@ -244,7 +309,7 @@ func Check(repo string, raw []byte, r Request) (Report, error) {
 			return err
 		}
 		source[dir] = g
-		out.Checked = append(out.Checked, Evidence{Dir: dir, Tag: m.Tag, Commit: g.Commit, Manifest: m.SHA256, Fixture: oid})
+		out.Checked = append(out.Checked, Evidence{Dir: dir, Tag: m.Tag, Commit: g.Commit, Manifest: m.SHA256, Fixture: oid, SourceKind: kinds[dir]})
 		done[dir] = true
 		delete(visiting, dir)
 		return nil

@@ -22,6 +22,11 @@ release.
 | `prepare-checksums` | Preview expected canonical VCS checksums and reviewed same-repository go.sum additions for an explicit, unpublished same-commit cohort. No writes or public release proof. |
 | `verify` | Verify public downloads, SumDB, independent Git provenance and consumer checks (supports `--tag` and `--match-go`). |
 | `api-check` | Compare frozen SDK APIs concurrently with offline same-repository resolution, rejecting breaking changes and patch additions (supports `--base latest`, `--version next-minor\|next-patch`, `--jobs`, and `--skip-pin-only`). |
+| `qualify` | Compose frozen source, prefetch, authenticated evidence and one candidate/source/published consumer trial. |
+| `tidy check` | Check frozen source dependency hygiene without executing consumer tests. |
+| `artifacts` | Plan and verify exact native archive sets, checksums, optional SBOM/build info. |
+| `docs check` / `notes extract` | Check frozen Markdown links, version references and release notes. |
+| `check imports/closure` / `assert-tests` | Check package dependency boundaries and required Go test JSON evidence. |
 | `ci-evidence` | Check exact SHA, workflow attempts, jobs and steps. |
 | `frontend` | Plan npm packages and verify tarballs and dynamic bundles. |
 | `status` / `tag` / `push` / `publish` | Inspect or preview release actions (`--tag` supported; `status` also supports `--version auto`); never write. |
@@ -34,16 +39,80 @@ implemented for real releases. The isolated `rehearse --apply-local-fixture`
 command accepts no external repo or remote and creates only disposable fixtures.
 Keep each project's native release gates in place.
 
+### v0.2.0 qualification entry points
+
+`modules --format github-matrix` emits a Go-floor and module matrix derived
+from frozen manifests. `qualify --network --trust-fixtures` binds the
+prefetch receipt, evidence digest, and consumer trial in one private scratch
+directory. Use an explicit non-rehearsal version for release candidates
+(no auto or reserved -candidate.N); `--source-mode`
+is only source rehearsal, `--staged` requires actual published upstream
+tags and authenticated sums, and `--published` verifies real published tags.
+Formal public GitHub candidates check exact tag absence before and after
+qualification. Non-GitHub source can prove only local tag absence, not remote absence.
+
+```sh
+fastrelease modules --repo . --ref "$SHA" --policy-path tools/release-policy.json --format github-matrix
+fastrelease qualify --repo . --ref "$SHA" --policy-path tools/release-policy.json \
+  --version "$VERSION" --match-go --go "$GO" --network --trust-fixtures
+```
+
+Additional read-only entry points: `ci-evidence collect`, `artifacts plan/verify`,
+`docs check`, `notes extract`, `check imports/closure`, `assert-tests`, and
+`tidy check`. These check frozen source, exact CI and artifact metadata, and
+actual dependency/test evidence; project-native build/smoke/service tests,
+runner setup and publication authority are still the consumer's responsibility.
+Private origin verification is explicit (`verify --channel private-origin`);
+it must not be reported as public proxy/SumDB and direct provenance.
+SDK Release titles default to the bare version; standalone CLI titles retain
+`(CLI)`. CI metadata collection establishes only facts the GitHub API exposes:
+a short head name cannot distinguish an identically named branch and tag.
+Strict live `ci-evidence --github` requires an independent full-ref
+attestation with a digest pinned by reviewed policy; old offline evidence
+is not silently promoted. See the [CI evidence format](internal/evidence/testdata/README.md).
+`publish --remote-readback --release-assets FILE --release-latest true|false`
+compares an independently reviewed asset set with GitHub-reported digests
+and Latest state; it does not verify downloaded bytes or authorize publication.
+
+
+Optional top-level policy objects are `docs`, `artifacts`, and `quality`.
+The respective command validates its own schema; absence of a quality profile
+does not invent dependency boundaries. Archive structure is not native smoke
+evidence. Public external downloads use direct/official-proxy fallback, while
+published SDKs still require both independent origins. Private-source
+verification accepts a single explicitly reviewed immutable source commit
+and does not expose credentials to consumer fixtures.
+
+```sh
+fastrelease docs check --repo . --ref "$SHA" --policy-path tools/release-policy.json --version "$VERSION"
+fastrelease artifacts verify --repo . --ref "$SHA" --policy-path tools/release-policy.json --version "$VERSION" --dist-dir ./dist
+fastrelease check closure --repo . --ref "$SHA" --policy-path tools/release-policy.json \
+  --profile root --trust-source --go "$GO" --mod-cache "$(go env GOMODCACHE)"
+fastrelease assert-tests --repo . --policy-path tools/release-policy.json --profile unit --input ./test.json
+```
+
+An optional reviewed API report (`--reviewed-report FILE
+--reviewed-report-sha256 HEX`) binds both policies, full dependency closures,
+the actual Go toolchain and every comparison result. It can authorize only
+exact reviewed compatibility changes, not skipped or failed execution.
+
+Frontend `tarball` / `dynamic` support `--integrity` with an independently
+reviewed SHA-256 (npm tarballs also support sha512 SRI); without an expected
+digest they only prove structure and report a computed digest.
+
+
 ## Getting started
 
 ### Installation
+
+These examples target v0.2.0. Before its tag and archives are published, build the candidate from this checkout; never substitute unpublished Action IDs or archive digests.
 
 Download a prebuilt archive and verify `SHA256SUMS` from GitHub Releases
 (`darwin`, `linux`, and `windows` for `amd64` and `arm64`), or install from
 source with Go 1.25.0 or later:
 
 ```sh
-GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.1.5
+GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.2.0
 ```
 
 **Pinned CI install (no Go or sudo).** Use `get.sh` or the root composite
@@ -53,7 +122,7 @@ including its parents, not a shared writable directory:
 
 ```sh
 set -e
-FASTRELEASE=$(sh ./get.sh --version v0.1.5 \
+FASTRELEASE=$(sh ./get.sh --version v0.2.0 \
   --sha256 <LINUX_AMD64_ARCHIVE_SHA256> \
   --bin-dir "$HOME/.local/bin")
 "$FASTRELEASE" version
@@ -71,9 +140,9 @@ archive. This sets `FASTRELEASE` for later steps and exposes a `path` output;
 it does not change PATH or grant permissions.
 
 ```yaml
-- uses: fastabc/fastrelease@<FULL_COMMIT_SHA> # v0.1.5
+- uses: fastabc/fastrelease@<FULL_COMMIT_SHA> # v0.2.0
   with:
-    version: v0.1.5
+    version: v0.2.0
     sha256: <LINUX_AMD64_ARCHIVE_SHA256> # Linux amd64
 - run: '"$FASTRELEASE" version'
 ```
@@ -252,10 +321,19 @@ EVIDENCE_DIR=$(mktemp -d)
 ```
 
 The evidence is supplemental and scoped to the frozen qualification inputs.
-The trusted acquisition step uses public Go Proxy/SumDB authentication for
-additional module identities. A digest protects the handoff only if obtained
-from that trusted step independently of the file; it is not a signature or an
-attestation by itself. Keep the file and trusted digest in one private CI job
+The trusted acquisition step obtains additional public module identities with
+SumDB authentication. It prefers direct VCS and falls back to the official Go
+proxy for availability failures. Opportunity-first direct attempts have an
+18-second budget; within one prefetch, a known GitHub repository whose direct
+route fails for availability and whose proxy proof succeeds can prefer the
+proxy for other submodules (direct retry remains available). Transient failures receive bounded per-module
+retries without restarting the entire qualification. Warming the consumer cache
+uses the independently verified file proxy instead of downloading the same ZIP
+again. Checksum or trust errors
+are terminal. Both independent routes remain mandatory for the released SDK
+itself; no CI configuration or global GOPROXY change is required. A digest
+protects the handoff only if obtained from that trusted step independently
+of the file; it is not a signature or an attestation by itself. Keep the file and trusted digest in one private CI job
 or authenticate the artifact between jobs. The evidence does not override
 tracked checksums, authorize a private dependency, provide any same-repository
 checksum, waive tidy integrity, or qualify a public release. The original

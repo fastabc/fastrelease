@@ -1,5 +1,24 @@
 # Changelog
 
+## [v0.2.0] - 2026-12-31
+
+### Added
+
+- Produce GitHub Actions module/floor matrices from frozen manifests and qualify an entire SDK cohort with one explicit, evidence-bound operation.
+- Distinguish strict frozen candidates, staged published upstreams, source rehearsals, and published consumers. Report read-only source tidy and precisely reviewed API changes without rewriting manifests.
+- Collect exact GitHub run and attempt metadata, check immutable asset inventories and release readiness, and distinguish an authenticated private origin from public dual-origin evidence.
+- Plan and verify native artifact matrices, safe archives, checksums, optional SBOM/build information, frozen documentation links, installation versions and release notes.
+- Verify Go module internal import boundaries, explicit role/build-tag package closures and required test execution evidence.
+
+### Changed
+
+- Root SDK Release titles default to the bare version; independent CLI titles keep the CLI suffix.
+- All project-specific builds, service tests, signing keys, GitHub write authority and native platform checks remain with the consumer. No real release mutations are performed by FastRelease.
+
+### Fixed
+
+- Retry transient public Go downloads per module with bounded attempts. External checksum evidence prefers direct VCS and falls back to the official Go proxy, with SumDB required on both routes. Exact published SDK provenance still requires both independent sources; integrity or trust failures fail closed. Warm the ordinary consumer cache from independently authenticated module ZIPs instead of repeating network downloads.
+
 ## [v0.1.5] - 2026-12-25
 
 ### Added

@@ -18,22 +18,30 @@ import (
 	"github.com/fastabc/fastrelease/internal/prospective"
 )
 
-const releaseVersion = "v0.1.5"
+const releaseVersion = "v0.2.0"
 
 const usage = "fastrelease " + releaseVersion + ` (inspection and qualification; publication preview only)
   fastrelease version
-  fastrelease modules [--policy FILE] [--version vX.Y.Z] [--role sdk|cli|app|example|benchmark|test] [--go-floor 1.25.5] [--format json|dirs]
+  fastrelease modules [--policy FILE] [--version vX.Y.Z] [--role sdk|cli|app|example|benchmark|test] [--go-floor 1.25.5] [--format json|dirs|github-matrix] [--published --version VERSION]
   fastrelease plan --policy FILE --version vX.Y.Z|auto [--target DIR ...]
-  fastrelease check --policy FILE [--strict|--published] [--version vX.Y.Z] [--target DIR ...]
+  fastrelease check --policy FILE [--strict|--published|--staged] [--version vX.Y.Z] [--target DIR ...]
   fastrelease check --policy FILE --tag NAME
   fastrelease prepare-checksums --policy FILE --version vX.Y.Z
   fastrelease doctor [--policy FILE] [--allowed-signers FILE]
   fastrelease prefetch --policy FILE --network [--target DIR|all|--match-go] [--base VERSION|latest] [--version VERSION|auto --evidence-out FILE]
   fastrelease candidate --policy FILE --version VERSION|auto [--target DIR|all|--match-go] --trust-fixtures [--evidence FILE --evidence-sha256 HEX]
-  fastrelease verify --policy FILE (--version VERSION [--target DIR|all|--match-go] | --tag NAME) --published --network --trust-fixtures [--evidence FILE --evidence-sha256 HEX]
-  fastrelease api-check --policy FILE --base VERSION|latest --version VERSION|next-minor|next-patch --trust-source [--jobs N] [--skip-pin-only]
+  fastrelease verify --policy FILE (--version VERSION [--target DIR|all|--match-go] | --tag NAME) --published --network --trust-fixtures [--evidence FILE --evidence-sha256 HEX] [--channel private-origin --private-repository OWNER/REPO --source-commit SHA --allowed-signers FILE --principal ID]
+  fastrelease api-check --policy FILE --base VERSION|latest --version VERSION|next-minor|next-patch --trust-source [--jobs N] [--skip-pin-only] [--reviewed-report FILE --reviewed-report-sha256 HEX]
+  fastrelease qualify --policy FILE --ref SHA --version VERSION|auto --network --trust-fixtures [--published|--staged|--source-mode]
+  fastrelease tidy check --policy FILE --ref SHA --version VERSION --trust-source [--staged --network]
   fastrelease ci-evidence --policy FILE --evidence FILE
-  fastrelease frontend plan|tarball|dynamic --policy FILE
+  fastrelease ci-evidence collect --policy FILE --github
+  fastrelease artifacts plan|verify --policy FILE --version VERSION
+  fastrelease docs check --policy FILE --version VERSION
+  fastrelease notes extract --repo DIR --ref REF --version VERSION --component sdk|cli|all
+  fastrelease check imports|closure --policy FILE
+  fastrelease assert-tests --policy FILE --profile NAME --input FILE
+  fastrelease frontend plan|tarball|dynamic --policy FILE [--integrity DIGEST]
   fastrelease status|tag|push|publish --policy FILE (--version VERSION | --tag NAME)
   fastrelease rehearse --apply-local-fixture
 
@@ -82,10 +90,14 @@ func run(args []string, stdout, stderr io.Writer) error {
 	case "modules":
 		fs.StringVar(&role, "role", "", "filter by sdk, cli, app, test, example or benchmark")
 		fs.StringVar(&goFloor, "go-floor", "", "filter Go modules matching this minimum Go version (e.g. 1.25.5)")
-		fs.StringVar(&format, "format", "json", "json or dirs")
+		fs.StringVar(&format, "format", "json", "json, dirs or github-matrix")
+		fs.BoolVar(&req.Published, "published", false, "group declared SDKs at their exact published tags (github-matrix only)")
+		fs.BoolVar(&req.Staged, "staged", false, "group exact candidate/published stages (github-matrix only)")
+		fs.Func("target", "module directory (repeatable, github-matrix only)", func(s string) error { req.Targets = append(req.Targets, s); return nil })
 	case "check":
 		fs.BoolVar(&req.Strict, "strict", false, "check exact closure pins for --version")
 		fs.BoolVar(&req.Published, "published", false, "check each SDK at its own local tag")
+		fs.BoolVar(&req.Staged, "staged", false, "check exact staged candidate and local published upstream tags")
 		fs.StringVar(&req.Tag, "tag", "", "derive strict target and version from an SDK tag name")
 		fs.Func("target", "SDK directory (repeatable)", func(s string) error { req.Targets = append(req.Targets, s); return nil })
 	case "doctor":
@@ -118,7 +130,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if !hasPolicy && (command == "check" || command == "plan" || command == "prepare-checksums" || role != "" || req.Version != "") {
 		return errors.New("a --policy or --policy-path is required")
 	}
-	if command == "prepare-checksums" {
+	// Inventory and ordinary qualification load the policy and source from the
+	// same immutable commit, even when HEAD advances during a CI matrix read.
+	if command == "prepare-checksums" || command == "plan" || (command == "modules" && !req.Published) || (command == "check" && !req.Published && req.Tag == "") {
 		if req.Ref == "" {
 			req.Ref = "HEAD"
 		}
@@ -130,7 +144,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	pRef := *policyRef
 	if pRef == "" && *policyPath != "" {
 		switch {
-		case command == "check" && req.Published && req.Version != "":
+		case (command == "check" || command == "modules") && req.Published && req.Version != "":
 			pRef = "refs/tags/" + req.Version
 		case req.Ref != "":
 			pRef = req.Ref
@@ -148,6 +162,20 @@ func run(args []string, stdout, stderr io.Writer) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
 		result, err := prospective.Prepare(ctx, *repo, raw, prospective.Request{Ref: req.Ref, Version: req.Version})
+		if err != nil {
+			return err
+		}
+		result.PolicyBlob = meta.Blob
+		return enc.Encode(result)
+	}
+	if command == "modules" && (req.Published || req.Staged || len(req.Targets) > 0) && format != "github-matrix" {
+		return errors.New("--published, --staged and --target require --format github-matrix")
+	}
+	if command == "modules" && format == "github-matrix" {
+		if !hasPolicy {
+			return errors.New("--format github-matrix requires a release policy")
+		}
+		result, err := plan.GitHubMatrix(*repo, raw, plan.MatrixRequest{Ref: req.Ref, Version: req.Version, Role: role, GoFloor: goFloor, Published: req.Published, Staged: req.Staged, Targets: req.Targets})
 		if err != nil {
 			return err
 		}
@@ -212,7 +240,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	case "json":
 		return enc.Encode(s)
 	default:
-		return errors.New("--format must be json or dirs")
+		return errors.New("--format must be json, dirs or github-matrix")
 	}
 }
 

@@ -21,6 +21,11 @@ FastRelease 是面向多模块 Go 与前端仓库的只读命令行工具。它�
 | `prepare-checksums` | 只读预览未打标的同提交发布版本的规范 VCS 校验和及同仓 go.sum 新增项，不写入、不证明公开发布。 |
 | `verify` | 独立验证公开 Go 模块、SumDB、直连 Git 来源和消费者检查（支持 `--tag` 与 `--match-go`）。 |
 | `api-check` | 并发对比冻结 SDK API 并离线解析同仓依赖，拒绝破坏性变更和 patch 新增接口（支持 `--base latest`、`--version next-minor\|next-patch`、`--jobs` 与 `--skip-pin-only`）。 |
+| `qualify` | 将冻结来源、预取、可信摘要和正式/源码/发布消费资格合为一次操作。 |
+| `tidy check` | 冻结源码依赖闭包的只读 tidy 检查，不运行消费者测试。 |
+| `artifacts` | 规划并校验精确制品矩阵、归档、摘要、可选 SBOM/构建信息。 |
+| `docs check` / `notes extract` | 冻结 Markdown 链接、版本声明和发布说明。 |
+| `check imports/closure` / `assert-tests` | 实际包依赖边界与必跑测试 JSON 证据。 |
 | `ci-evidence` | 核对指定 SHA、运行尝试、任务及必需步骤。 |
 | `frontend` | 规划 npm 包，验证 tarball 和动态插件资源。 |
 | `status` / `tag` / `push` / `publish` | 只读检查与发布预览（支持 `--tag`；`status` 亦支持 `--version auto`），不执行写入。 |
@@ -32,16 +37,67 @@ FastRelease 是面向多模块 Go 与前端仓库的只读命令行工具。它�
 仅创建并操作自带临时仓，不接受外部仓库或远端参数。各项目保留自身发布权限
 和原生测试。
 
+### v0.2.0 通用验收入口
+
+`modules --format github-matrix` 从冻结清单输出供 CI 消费的模块/Go 最低版本矩阵。
+`qualify --network --trust-fixtures` 在同一私有临时目录中连接 prefetch、证据摘要与候选/发布消费；
+正式候选用明确版本（禁止 auto 与工具保留的 -candidate.N 版本），`--source-mode` 只做源联测演练（不是正式资格），
+`--staged` 的已发布上游必须有真实 tag 和可信校验和，`--published` 使用实际发布标签。
+正式公开 GitHub 候选前后读回目标 tag 是否缺席；非 GitHub 仅能报告本地 tag 缺席，不能宣称远端已验证。
+
+```sh
+fastrelease modules --repo . --ref "$SHA" --policy-path tools/release-policy.json --format github-matrix
+fastrelease qualify --repo . --ref "$SHA" --policy-path tools/release-policy.json \
+  --version "$VERSION" --match-go --go "$GO" --network --trust-fixtures
+```
+
+其他新增能力：`ci-evidence collect`、`artifacts plan/verify`、`docs check`、
+`notes extract`、`check imports/closure`、`assert-tests`、`tidy check`。
+它们验证冻结清单、精确 CI/制品和真实依赖/测试证据，不能代替项目本身真实的构建、
+功能测试、运行器及发布权限。私有来源必须显式指定 `verify --channel private-origin`，
+使用受信签名和真实源，不能把私有验收当作公开 Proxy/SumDB 双源验证。
+SDK Release 默认裸版本，独立 CLI 保留 `(CLI)`。 CI 元数据采集仅证明 GitHub
+API 可回读的事实；GitHub 短名不能区分同名分支与 tag。严格在线 `ci-evidence --github`
+必须附独立审查并固定摘要的完整 ref 证明；旧离线证据不能自动晋升为在线认证。
+参见[CI 证据样例](internal/evidence/testdata/README.md)。
+`publish --remote-readback --release-assets FILE --release-latest true|false`
+仅核对已审核资产列表与 GitHub API 声明的摘要/Latest，不证明已下载资产字节或授权发布。
+
+
+策略可选顶层对象 `docs`、`artifacts`、`quality`。各命令严格解析本身的
+声明；未声明质量 profile 时不猜测项目依赖边界，不把归档结构校验
+当作 native smoke。公开第三方依赖的单模块获取优先 direct/Proxy 回退，
+被发布的 SDK 必须双源一致。私有来源仅支持显式审核单个冻结提交，
+凭据仅交给对应授权读取，不传至 fixture。
+
+```sh
+fastrelease docs check --repo . --ref "$SHA" --policy-path tools/release-policy.json --version "$VERSION"
+fastrelease artifacts verify --repo . --ref "$SHA" --policy-path tools/release-policy.json --version "$VERSION" --dist-dir ./dist
+fastrelease check closure --repo . --ref "$SHA" --policy-path tools/release-policy.json \
+  --profile root --trust-source --go "$GO" --mod-cache "$(go env GOMODCACHE)"
+fastrelease assert-tests --repo . --policy-path tools/release-policy.json --profile unit --input ./test.json
+```
+
+专用 API 审核 `--reviewed-report FILE --reviewed-report-sha256 HEX` 必须绑定完整
+候选及基线 policy、依赖闭包、实际 Go 版本与比较结果；只能接受明确且精确
+已审的兼容性差异，不豁免未执行或执行失败。
+
+前端 `tarball` / `dynamic` 支持 `--integrity` 指定独立可信摘要（SHA-256，
+npm tarball 也支持 sha512 SRI）；未提供时只报告结构和计算摘要。
+
+
 ## 快速开始
 
 ### 安装方式
+
+以下示例以 v0.2.0 为目标。正式标签和制品发布前，请从本仓源码构建候选二进制；不要填写未发布 Action SHA 或摘要。
 
 可从 GitHub Releases 下载对应平台的预编译归档并用 `SHA256SUMS` 核验
 （覆盖 `darwin`、`linux`、`windows` 的 `amd64` 与 `arm64`），也可使用
 Go 1.25.0+ 从源码安装：
 
 ```sh
-GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.1.5
+GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.2.0
 ```
 
 **CI 固定版本安装（无需 Go 或 sudo）。** 通过 `get.sh` 或根目录复合 Action
@@ -50,7 +106,7 @@ GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastr
 
 ```sh
 set -e
-FASTRELEASE=$(sh ./get.sh --version v0.1.5 \
+FASTRELEASE=$(sh ./get.sh --version v0.2.0 \
   --sha256 <LINUX_AMD64_ARCHIVE_SHA256> \
   --bin-dir "$HOME/.local/bin")
 "$FASTRELEASE" version
@@ -66,9 +122,9 @@ GitHub Actions 使用以下配置，将 Action 引用固定到**该发布标签�
 或 `path` 输出获取路径，不改 PATH、不授予发布权限：
 
 ```yaml
-- uses: fastabc/fastrelease@<FULL_COMMIT_SHA> # v0.1.5
+- uses: fastabc/fastrelease@<FULL_COMMIT_SHA> # v0.2.0
   with:
-    version: v0.1.5
+    version: v0.2.0
     sha256: <LINUX_AMD64_ARCHIVE_SHA256> # Linux amd64
 - run: '"$FASTRELEASE" version'
 ```
@@ -229,10 +285,14 @@ EVIDENCE_DIR=$(mktemp -d)
   --evidence "$EVIDENCE_DIR/graph.json" --evidence-sha256 "$REVIEWED_EVIDENCE_SHA256"
 ```
 
-证据仅补充与冻结验收输入绑定的公开模块校验和；联网获取步骤通过公开
-Go Proxy/SumDB 认证额外模块身份。摘要需要由可信步骤独立提供，不能仅凭
-证据文件自身得出的摘要建立信任。建议在同一 CI 私有任务传递文件及摘要，
-跨任务传递时应额外认证制品。证据不会覆盖已跟踪校验和、放行私有依赖、
+证据仅补充与冻结验收输入绑定的公开模块校验和；联网获取步骤优先直连 VCS，
+可用性故障时回退官方 Go Proxy，两条路径均须通过 SumDB。机会型 direct 首次最多 18 秒；
+同一次预取中，已因 direct 可用性失败而通过 official proxy 的明确 GitHub 仓记录临时路由提示，proxy 不可用仍可回退 direct。瞬时网络故障按单模块
+有界重试，不重跑整个验收；通过已独立认证的本地文件代理预热消费者缓存，
+避免重复下载 ZIP。校验和或信任错误立即失败。被发布的 SDK 本身仍须
+同时通过官方 Proxy 与独立 direct 来源验证，无须在 CI 或全局修改 GOPROXY。
+摘要需要由可信步骤独立提供，不能仅凭证据文件自身得出的摘要建立信任。
+建议在同一 CI 私有任务传递文件及摘要，跨任务传递时应额外认证制品。证据不会覆盖已跟踪校验和、放行私有依赖、
 提供同仓校验和、放宽 tidy 完整性或证明发布。原候选不提供证据时仍保持原有严格行为。同提交版本真正发布后，可使用
 `prefetch --ref refs/tags/v0.2.0 --version v0.2.0 ...` 获取绑定冻结根标签
 的证据，再将同一证据及可信摘要选择性传给 `verify --published --network`。

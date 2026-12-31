@@ -17,10 +17,10 @@ func sample() (Policy, Bundle) {
 	for i, s := range []string{"push", "workflow_dispatch"} {
 		id := int64(i + 1)
 		name := []string{"linux", "windows"}[i]
-		step := Result{"native", "completed", "success"}
-		assertion := Result{"login-and-proof", "completed", "success"}
+		step := Result{Name: "native", Status: "completed", Conclusion: "success"}
+		assertion := Result{Name: "login-and-proof", Status: "completed", Conclusion: "success"}
 		l := Lane{ID: name, RunID: id, Attempt: 2, Workflow: ".github/workflows/ci.yml", Event: s, Ref: "refs/heads/main", Jobs: []RequiredJob{{name, []string{step.Name}, []string{assertion.Name}, []Checkout{side}}}}
-		j := Job{ID: id + 10, RunID: id, Attempt: 2, Name: name, Status: "completed", Conclusion: "success", Steps: []Result{step, {"conditionally irrelevant", "completed", "skipped"}}, Tests: []Result{assertion}, Checkouts: []Checkout{{p.Repository, sha}, side}}
+		j := Job{ID: id + 10, RunID: id, Attempt: 2, Name: name, Status: "completed", Conclusion: "success", Steps: []Result{step, {Name: "conditionally irrelevant", Status: "completed", Conclusion: "skipped"}}, Tests: []Result{assertion}, Checkouts: []Checkout{{p.Repository, sha}, side}}
 		r := ObservedRun{ID: id, Repository: p.Repository, HeadRepository: p.Repository, Workflow: l.Workflow, Event: s, Ref: l.Ref, RequestedSHA: sha, HeadSHA: sha, Attempt: 2, LatestAttempt: 2, Status: "completed", Conclusion: "success", TotalJobs: 1, Jobs: []Job{j}}
 		p.Lanes = append(p.Lanes, l)
 		b.Runs = append(b.Runs, r)
@@ -30,7 +30,7 @@ func sample() (Policy, Bundle) {
 func TestPinnedSupplement(t *testing.T) {
 	p, b := sample()
 	r, err := Verify(p, b)
-	if err != nil || len(r.Runs) != 2 || r.RequiredJobs != 2 || r.RequiredSteps != 2 || r.RequiredTests != 2 || r.Scope != "supplied-ci-observations-only" {
+	if err != nil || len(r.Runs) != 2 || r.RequiredJobs != 2 || r.RequiredSteps != 2 || r.RequiredTests != 2 || r.Scope != "supplied-ci-observations-only" || r.RefScope != "legacy-supplied-full-ref-unverified" {
 		t.Fatalf("%+v: %v", r, err)
 	}
 }
@@ -85,10 +85,8 @@ func TestStrictCLI(t *testing.T) {
 func TestRecordedSamplePush(t *testing.T) {
 	args := []string{"--policy", "testdata/sample-push.policy.json", "--evidence", "testdata/sample-push.evidence.json"}
 	scope := "supplied-ci-observations-only"
-	if os.Getenv("FASTRELEASE_EVIDENCE_LIVE") == "1" {
-		args = append(args, "--github")
-		scope = "github-metadata-and-supplied-checkout-tests"
-	}
+	// This synthetic, legacy fixture lacks a separately reviewed event
+	// attestation and cannot be used as an online full-ref qualification.
 	var out bytes.Buffer
 	if err := Run(args, &out); err != nil {
 		t.Fatal(err)

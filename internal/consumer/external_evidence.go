@@ -33,6 +33,7 @@ type externalEntry struct {
 	Hash    string `json:"h1"`
 }
 type externalBinding struct {
+	PolicyBlob   string          `json:"policy_blob,omitempty"`
 	Commit       string          `json:"commit"`
 	PolicySHA256 string          `json:"policy_sha256"`
 	Version      string          `json:"version"`
@@ -72,7 +73,7 @@ func (s sandbox) evidenceBinding(ctx context.Context, checked plan.Report) (exte
 	targets = slices.Compact(targets)
 	closure := slices.Clone(checked.Checked)
 	slices.SortFunc(closure, func(a, b plan.Evidence) int { return strings.Compare(a.Dir, b.Dir) })
-	return externalBinding{Commit: checked.Commit, PolicySHA256: checked.PolicySHA256, Version: checked.Version,
+	return externalBinding{PolicyBlob: checked.PolicyBlob, Commit: checked.Commit, PolicySHA256: checked.PolicySHA256, Version: checked.Version,
 		Go: env.GOVERSION, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, CGO: env.CGO_ENABLED, Targets: targets, Closure: closure}, nil
 }
 func evidenceBytes(e externalEvidence) ([]byte, error) {
@@ -200,24 +201,25 @@ func discoveredMetadata(cache, root string) ([]module.Version, error) {
 }
 
 // Independently obtain a checksum under the normal public SumDB policy.
-// The invocation has no source go.sum, no host cache, no direct fallback,
-// no private module identities and no user proxy/SumDB override.
+// Prefer direct VCS; use the official Go proxy on availability failure.
+// Neither route uses the source go.sum, host cache, private identities or
+// user proxy/SumDB overrides. The same trust checks apply to both routes.
 func (s sandbox) publicEvidenceDownload(ctx context.Context, dir, cache, root, p, v string) (artifact, error) {
-	if isSameRepo(root, p) || module.MatchPrefixPatterns(s.private, p) || (module.Check(p, v) != nil || module.CanonicalVersion(v) != v) {
+	return s.publicEvidenceDownloadWithHints(ctx, dir, cache, root, p, v, nil)
+}
+
+func (s sandbox) publicEvidenceDownloadWithHints(ctx context.Context, dir, cache, root, p, v string, hints evidenceRouteHints) (artifact, error) {
+	// GitHub repository names are case-insensitive, even though module paths
+	// are not. An alternate casing must not evade the caller's privacy guard.
+	githubAliasPrivate := strings.HasPrefix(p, "github.com/") &&
+		(isSameRepo(strings.ToLower(root), strings.ToLower(p)) ||
+			module.MatchPrefixPatterns(strings.ToLower(s.private), strings.ToLower(p)))
+	if githubAliasPrivate || isSameRepo(root, p) || module.MatchPrefixPatterns(s.private, p) || (module.Check(p, v) != nil || module.CanonicalVersion(v) != v) {
 		return artifact{}, errors.New("private or same-repository module cannot be sent for external evidence")
 	}
-	b, err := s.run(ctx, dir, cache, "https://proxy.golang.org", "none", true, "mod", "download", "-json", p+"@"+v)
-	if err != nil {
-		return artifact{}, err
-	}
-	var a artifact
-	if err = json.Unmarshal(b, &a); err != nil {
-		return artifact{}, err
-	}
-	if err = checkDownload(a, p, v); err != nil {
-		return artifact{}, err
-	}
-	return a, nil
+	return hints.download(ctx, p, func(attempt context.Context, route string) (artifact, error) {
+		return s.downloadArtifactOnce(attempt, dir, cache, p, v, route)
+	})
 }
 
 func buildEvidence(ctx context.Context, s sandbox, repo string, checked plan.Report, pol policyBits, snapshots map[string]inventory.Snapshot) ([]byte, error) {
@@ -256,6 +258,7 @@ func buildEvidence(ctx context.Context, s sandbox, repo string, checked plan.Rep
 		discoveryProxy += "," + fallback
 	}
 	verified := map[module.Version]artifact{}
+	hints := evidenceRouteHints{}
 	for i, d := range bind.Targets {
 		var f frozen
 		for _, v := range byPath {
@@ -303,9 +306,24 @@ func buildEvidence(ctx context.Context, s sandbox, repo string, checked plan.Rep
 		if err = Materialize(ctx, repo, src, f.tree); err != nil {
 			return nil, err
 		}
+		// Keep every known same-repository module local during discovery;
+		// overwrite only the checked closure with its exact per-tag tree.
+		// The independent consumer still rejects imports outside the closure.
 		localDirs := map[string]string{}
 		for _, m := range f.tree.Modules {
 			localDirs[m.Path] = filepath.Join(src, filepath.FromSlash(m.Dir))
+		}
+		materialized := map[string]string{f.ev.Commit: src}
+		for _, n := range closure {
+			root := materialized[n.ev.Commit]
+			if root == "" {
+				root = filepath.Join(tmp, "src-"+n.ev.Commit)
+				if err = Materialize(ctx, repo, root, n.tree); err != nil {
+					return nil, err
+				}
+				materialized[n.ev.Commit] = root
+			}
+			localDirs[n.mod.Path] = filepath.Join(root, filepath.FromSlash(n.mod.Dir))
 		}
 		discovery := s
 		discovery.cache = filepath.Join(tmp, "cache")
@@ -356,13 +374,16 @@ func buildEvidence(ctx context.Context, s sandbox, repo string, checked plan.Rep
 			m := needed[k]
 			a, ok := verified[m]
 			if !ok {
-				a, err = s.publicEvidenceDownload(ctx, proofDir, filepath.Join(s.dir, "external-verified-cache"), pol.Module, m.Path, m.Version)
+				proofCache := filepath.Join(s.dir, "external-verified-cache")
+				a, err = s.publicEvidenceDownloadWithHints(ctx, proofDir, proofCache, pol.Module, m.Path, m.Version, hints)
 				if err != nil {
 					return nil, err
 				}
 				verified[m] = a
-				// Warm the ordinary file-proxy cache via Go, not arbitrary copies.
-				warmed, err := s.publicEvidenceDownload(ctx, proofDir, s.cache, pol.Module, m.Path, m.Version)
+				// Warm via Go from the independently authenticated file proxy,
+				// avoiding a second VCS clone/ZIP transfer. Compare both sums
+				// rather than trusting whatever was already in the host cache.
+				warmed, err := s.downloadArtifact(ctx, proofDir, s.cache, m.Path, m.Version, fileURL(filepath.Join(proofCache, "cache", "download")))
 				if err != nil {
 					return nil, err
 				}

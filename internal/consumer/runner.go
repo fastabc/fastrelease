@@ -23,23 +23,36 @@ import (
 )
 
 type Request struct {
+	PolicyBlob                                 string
+	Staged, Formal, TidyOnly                   bool
+	PrivateOrigin                              *PrivateOrigin
 	Ref, Version, GoBinary                     string
 	Targets                                    []string
 	Evidence                                   []byte
 	EvidenceSHA256                             string
 	Published, Network, TrustFixtures, MatchGo bool
 }
+type SourceEvidence struct {
+	Module     string `json:"module"`
+	Version    string `json:"version"`
+	Tag        string `json:"tag"`
+	Commit     string `json:"commit"`
+	SourceKind string `json:"source_kind"`
+	Sum        string `json:"sum"`
+	GoModSum   string `json:"go_mod_sum"`
+}
 type TargetResult struct {
-	Directory string   `json:"directory"`
-	Module    string   `json:"module"`
-	Version   string   `json:"version"`
-	Commit    string   `json:"commit"`
-	Fixture   string   `json:"fixture_blob"`
-	Go        string   `json:"go"`
-	Tests     int      `json:"tests_passed"`
-	Skipped   []string `json:"tests_skipped,omitempty"`
-	Sum       string   `json:"sum"`
-	GoModSum  string   `json:"go_mod_sum"`
+	Sources   []SourceEvidence `json:"sources,omitempty"`
+	Directory string           `json:"directory"`
+	Module    string           `json:"module"`
+	Version   string           `json:"version"`
+	Commit    string           `json:"commit"`
+	Fixture   string           `json:"fixture_blob"`
+	Go        string           `json:"go"`
+	Tests     int              `json:"tests_passed"`
+	Skipped   []string         `json:"tests_skipped,omitempty"`
+	Sum       string           `json:"sum"`
+	GoModSum  string           `json:"go_mod_sum"`
 	// Scope is fixture-tests, or build-only-no-fixture for an explicit
 	// build_only_targets entry: compiled and vetted imports, no tests run.
 	Scope    string   `json:"scope"`
@@ -83,7 +96,13 @@ func Run(ctx context.Context, repo string, raw []byte, req Request) (out Report,
 	if req.Published && (!req.Network || req.Version == "v0.0.0" || strings.Contains(req.Version, "-testrelease")) {
 		return out, errors.New("published verification requires an explicit public-network opt-in and a release version")
 	}
-	if !req.Published && req.Network {
+	if req.Staged && (req.Published || !req.Network) {
+		return out, errors.New("staged qualification requires explicit network for public predecessor verification and excludes published mode")
+	}
+	if req.TidyOnly && req.Published {
+		return out, errors.New("tidy check requires a frozen candidate, not published consumer verification")
+	}
+	if !req.Published && !req.Staged && req.Network {
 		return out, errors.New("candidate is strictly offline; do not specify network")
 	}
 	if req.MatchGo && len(req.Targets) > 0 {
@@ -93,27 +112,32 @@ func Run(ctx context.Context, repo string, raw []byte, req Request) (out Report,
 	if err = json.Unmarshal(raw, &pol); err != nil {
 		return out, err
 	}
+	if req.PrivateOrigin != nil {
+		if err := req.PrivateOrigin.validate(req, pol.Module); err != nil {
+			return out, err
+		}
+	}
 	tmp, err := os.MkdirTemp("", "fastrelease-consumer-*")
 	if err != nil {
 		return out, err
 	}
 	defer Cleanup(tmp)
+	if req.PrivateOrigin != nil {
+		p, e := req.PrivateOrigin.freezeTrust(repo, tmp)
+		if e != nil {
+			return out, e
+		}
+		req.PrivateOrigin = &p
+	}
 	s, err := newSandbox(ctx, tmp, req.GoBinary)
 	if err != nil {
 		return out, err
 	}
 	if req.MatchGo {
-		ref := req.Ref
-		if req.Published {
-			ref = "refs/tags/" + req.Version
-		} else if ref == "" {
-			ref = "HEAD"
-		}
-		matched, err := s.matchGoSDKs(ctx, repo, ref, raw)
+		req.Targets, err = s.matchGoSelection(ctx, repo, raw, req.Ref, req.Version, req.Published, req.Staged)
 		if err != nil {
 			return out, err
 		}
-		req.Targets = matched
 	}
 	// All means all SDKs, never the CLI/application release channels.
 	// plan.Check subsequently validates the complete policy and development graph.
@@ -128,19 +152,23 @@ func Run(ctx context.Context, repo string, raw []byte, req Request) (out Report,
 	if len(req.Targets) == 0 {
 		return out, errors.New("no Go SDK consumer targets")
 	}
-	checked, err := plan.Check(repo, raw, plan.Request{Ref: req.Ref, Version: req.Version, Targets: req.Targets, Published: req.Published})
+	checked, err := plan.Check(repo, raw, plan.Request{Ref: req.Ref, Version: req.Version, Targets: req.Targets, Published: req.Published, Staged: req.Staged, Strict: (req.Formal || req.TidyOnly) && !req.Published})
 	if err != nil {
 		return out, err
 	}
+	checked.PolicyBlob = req.PolicyBlob
+	if req.Formal && !req.Published && !req.Staged && !req.TidyOnly {
+		if err = assertUntaggedCandidates(repo, checked); err != nil {
+			return out, err
+		}
+	}
+	if req.Staged {
+		if err = s.assertPublicUntagged(ctx, pol.Module, checked); err != nil {
+			return out, err
+		}
+	}
 	supplements := map[string]externalLedgers{}
 	if len(req.Evidence) != 0 {
-		if req.Published {
-			for _, v := range checked.Checked {
-				if v.Commit != checked.Commit {
-					return out, errors.New("published external evidence requires same-commit closure")
-				}
-			}
-		}
 		binding, err := s.evidenceBinding(ctx, checked)
 		if err != nil {
 			return out, err
@@ -150,9 +178,20 @@ func Run(ctx context.Context, repo string, raw []byte, req Request) (out Report,
 			return out, err
 		}
 	}
-	out = Report{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, Scope: "local-file-proxy-candidate", Version: req.Version, PolicySHA256: checked.PolicySHA256, EvidenceSHA256: req.EvidenceSHA256, Targets: []TargetResult{}}
+	out = Report{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, Scope: "local-file-proxy-candidate", Version: req.Version, PolicySHA256: checked.PolicySHA256, PolicyBlob: req.PolicyBlob, EvidenceSHA256: req.EvidenceSHA256, Targets: []TargetResult{}}
 	if req.Published {
 		out.Scope = "public-proxy-sumdb-and-direct-origin"
+		if req.PrivateOrigin != nil {
+			out.Scope = "private-signed-github-origin-and-canonical-archive"
+		}
+	}
+	if req.Staged {
+		out.Scope = "staged-frozen-candidate-and-public-tagged-predecessors"
+	} else if req.Formal && !req.Published {
+		out.Scope = "frozen-release-candidate"
+	}
+	if req.TidyOnly {
+		out.Scope = "frozen-tidy-check"
 	}
 	byDir := map[string]frozen{}
 	byPath := map[string]frozen{}
@@ -180,7 +219,7 @@ func Run(ctx context.Context, repo string, raw []byte, req Request) (out Report,
 		}
 	}
 	for _, d := range checked.Targets {
-		if byDir[d].ev.Fixture == "" && !slices.Contains(pol.BuildOnly, d) {
+		if !req.TidyOnly && byDir[d].ev.Fixture == "" && !slices.Contains(pol.BuildOnly, d) {
 			return out, fmt.Errorf("%s: no trusted independent consumer fixture", d)
 		}
 	}
@@ -226,6 +265,11 @@ func Run(ctx context.Context, repo string, raw []byte, req Request) (out Report,
 			return out, fmt.Errorf("%s: %w", d, err)
 		}
 		out.Targets = append(out.Targets, result)
+	}
+	if req.Staged {
+		if err = s.assertPublicUntagged(ctx, pol.Module, checked); err != nil {
+			return out, err
+		}
 	}
 	buildOnlyCount := 0
 	for _, r := range out.Targets {
@@ -304,6 +348,42 @@ func (s sandbox) goVersion(ctx context.Context) (string, error) {
 	return gov, nil
 }
 
+func (s sandbox) matchGoSelection(ctx context.Context, repo string, raw []byte, ref, version string, published, staged bool) ([]string, error) {
+	if !published && !staged {
+		if ref == "" {
+			ref = "HEAD"
+		}
+		return s.matchGoSDKs(ctx, repo, ref, raw)
+	}
+	gov, err := s.goVersion(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var pol policyBits
+	if err = json.Unmarshal(raw, &pol); err != nil {
+		return nil, err
+	}
+	var dirs []string
+	for d, role := range pol.Roles {
+		if role == "sdk" {
+			dirs = append(dirs, d)
+		}
+	}
+	slices.Sort(dirs)
+	matrix, err := plan.GitHubMatrix(repo, raw, plan.MatrixRequest{Ref: ref, Version: version, Role: "sdk", GoFloor: gov, Published: published, Staged: staged, Targets: dirs})
+	if err != nil {
+		return nil, err
+	}
+	var targets []string
+	for _, row := range matrix.Include {
+		targets = append(targets, row.Module)
+	}
+	if len(targets) == 0 {
+		return nil, fmt.Errorf("no SDK modules match Go floor %s", gov)
+	}
+	return targets, nil
+}
+
 func (s sandbox) matchGoSDKs(ctx context.Context, repo, ref string, raw []byte) ([]string, error) {
 	gov, err := s.goVersion(ctx)
 	if err != nil {
@@ -354,17 +434,31 @@ func (s sandbox) run(ctx context.Context, dir, cache, proxy, skip string, public
 	cmd.Stderr = &stderr
 	b, e := cmd.Output()
 	if e != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = strings.TrimSpace(string(b))
-		}
-		if len(msg) > 2700 {
-			msg = msg[:2700]
-		}
-		return nil, fmt.Errorf("go %s: %w: %s", args[0], e, msg)
+		return nil, goCommandError(args[0], ctx.Err(), e, stderr.String(), string(b))
 	}
 	return b, nil
 }
+
+// Preserve a reported integrity failure even when the per-route timeout
+// fires at the same time. A timeout may authorize a transport fallback; an
+// explicitly reported checksum/signature failure never does.
+func goCommandError(command string, contextErr, processErr error, stderr, stdout string) error {
+	if integrityFailure(strings.ToLower(stderr)) || integrityFailure(strings.ToLower(stdout)) {
+		return fmt.Errorf("go %s: integrity verification failed", command)
+	}
+	if contextErr != nil {
+		return fmt.Errorf("go %s: %w", command, contextErr)
+	}
+	msg := strings.TrimSpace(stderr)
+	if msg == "" {
+		msg = strings.TrimSpace(stdout)
+	}
+	if len(msg) > 2700 {
+		msg = msg[:2700]
+	}
+	return fmt.Errorf("go %s: %w: %s", command, processErr, msg)
+}
+
 func fileURL(dir string) string {
 	p := filepath.ToSlash(dir)
 	if !strings.HasPrefix(p, "/") {

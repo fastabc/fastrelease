@@ -11,12 +11,15 @@ import (
 	"time"
 
 	"github.com/fastabc/fastrelease/internal/apicheck"
+	"github.com/fastabc/fastrelease/internal/artifact"
 	"github.com/fastabc/fastrelease/internal/consumer"
 	"github.com/fastabc/fastrelease/internal/evidence"
 	"github.com/fastabc/fastrelease/internal/frontend"
 	"github.com/fastabc/fastrelease/internal/inventory"
 	"github.com/fastabc/fastrelease/internal/plan"
+	"github.com/fastabc/fastrelease/internal/quality"
 	"github.com/fastabc/fastrelease/internal/releasecontrol"
+	"github.com/fastabc/fastrelease/internal/releasedocs"
 )
 
 func runQualification(command string, args []string, out, diag io.Writer) (bool, error) {
@@ -27,9 +30,27 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 		return true, evidence.Run(args[1:], out)
 	case "frontend":
 		return true, runFrontend(args[1:], out, diag)
-	case "prefetch", "candidate", "verify", "api-check":
+	case "artifacts":
+		return true, artifact.Run(args[1:], out)
+	case "docs", "notes":
+		return true, releasedocs.Run(command, args[1:], out, diag)
+	case "check":
+		if len(args) > 1 && (args[1] == "imports" || args[1] == "closure") {
+			return true, quality.Run(args[1:], out, diag)
+		}
+		return false, nil
+	case "assert-tests":
+		return true, quality.Run(args, out, diag)
+	case "prefetch", "candidate", "verify", "api-check", "qualify", "tidy":
 	default:
 		return false, nil
+	}
+	parseArgs := args[1:]
+	if command == "tidy" {
+		if len(parseArgs) == 0 || parseArgs[0] != "check" {
+			return true, errors.New("tidy requires check")
+		}
+		parseArgs = parseArgs[1:]
 	}
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	fs.SetOutput(diag)
@@ -53,6 +74,9 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 	var pre consumer.PrefetchRequest
 	var api apicheck.Request
 	var basePolicy, tag, evidenceFile string
+	var channel, privateRepository, sourceCommit, allowedSigners, principal string
+	var reviewedReport, reviewedDigest string
+	var sourceMode bool
 	switch command {
 	case "prefetch":
 		fs.StringVar(&pre.Base, "base", "", "optional published baseline version (or latest) to prefetch for api-check")
@@ -67,6 +91,13 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 		fs.BoolVar(&api.SkipPinOnly, "skip-pin-only", false, "skip satellites with unchanged Go source and external dependencies when same-repo dependencies are checked")
 		fs.BoolVar(&api.TrustSource, "trust-source", false, "authorize loading frozen Go source using apidiff")
 		fs.BoolVar(&api.ToolNetwork, "tool-network", false, "authorize fetching only the pinned public apidiff utility and its dependencies")
+		fs.StringVar(&reviewedReport, "reviewed-report", "", "exact reviewed compatibility report")
+		fs.StringVar(&reviewedDigest, "reviewed-report-sha256", "", "independently trusted SHA-256 of reviewed report")
+	case "tidy":
+		fs.BoolVar(&req.TrustFixtures, "trust-source", false, "authorize loading frozen Go sources")
+		fs.BoolVar(&req.MatchGo, "match-go", false, "select SDK modules whose Go floor matches --go")
+		fs.BoolVar(&req.Staged, "staged", false, "qualify a staged candidate using exact published upstreams")
+		fs.BoolVar(&req.Network, "network", false, "authorize authenticated published upstream downloads")
 	default:
 		fs.BoolVar(&req.TrustFixtures, "trust-fixtures", false, "authorize running chosen committed API fixtures")
 		fs.BoolVar(&req.MatchGo, "match-go", false, "select SDK modules whose Go floor matches --go")
@@ -74,13 +105,24 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 			fs.StringVar(&evidenceFile, "evidence", "", "reviewed external checksum evidence file")
 			fs.StringVar(&req.EvidenceSHA256, "evidence-sha256", "", "independently trusted SHA-256 of evidence file")
 		}
-		if command == "verify" {
-			fs.BoolVar(&req.Published, "published", false, "consume exact public version tags")
+		if command == "verify" || command == "qualify" {
+			fs.BoolVar(&req.Published, "published", false, "consume exact version tags")
 			fs.BoolVar(&req.Network, "network", false, "authorize the public Go proxy, SumDB and direct VCS provenance")
-			fs.StringVar(&tag, "tag", "", "derive published SDK target and version from a release tag name")
+			if command == "verify" {
+				fs.StringVar(&tag, "tag", "", "derive published SDK target and version from a release tag name")
+				fs.StringVar(&channel, "channel", "public", "public or explicit private-origin verification")
+				fs.StringVar(&privateRepository, "private-repository", "", "reviewed private GitHub owner/repo")
+				fs.StringVar(&sourceCommit, "source-commit", "", "reviewed full private source commit")
+				fs.StringVar(&allowedSigners, "allowed-signers", "", "reviewed SSH allowed signers file")
+				fs.StringVar(&principal, "principal", "", "expected SSH signing principal")
+			}
+		}
+		if command == "qualify" {
+			fs.BoolVar(&req.Staged, "staged", false, "qualify a staged candidate using exact published upstreams")
+			fs.BoolVar(&sourceMode, "source-mode", false, "source rehearsal only; does not establish formal release qualification")
 		}
 	}
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := fs.Parse(parseArgs); err != nil {
 		return true, err
 	}
 	if fs.NArg() != 0 || (*policy == "" && *policyPath == "") || *timeout <= 0 {
@@ -101,6 +143,30 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 		}
 		targets = nil
 	}
+	if command == "qualify" && (!req.Network || !req.TrustFixtures || (req.Published && req.Staged) || (sourceMode && (req.Published || req.Staged))) {
+		return true, errors.New("qualify requires --network and --trust-fixtures; published, staged and source-mode are mutually exclusive")
+	}
+	if command == "tidy" && (!req.TrustFixtures || (req.Staged && !req.Network)) {
+		return true, errors.New("tidy check requires --trust-source and staged mode requires --network")
+	}
+	if (reviewedReport != "") != (reviewedDigest != "") {
+		return true, errors.New("--reviewed-report and --reviewed-report-sha256 must be supplied together")
+	}
+	if command == "verify" {
+		switch channel {
+		case "public":
+			if privateRepository != "" || sourceCommit != "" || allowedSigners != "" || principal != "" {
+				return true, errors.New("private verification options require --channel private-origin")
+			}
+		case "private-origin":
+			if privateRepository == "" || sourceCommit == "" || allowedSigners == "" || principal == "" {
+				return true, errors.New("private-origin requires repository, full source commit, allowed signers and principal")
+			}
+			req.PrivateOrigin = &consumer.PrivateOrigin{Repository: privateRepository, Commit: sourceCommit, AllowedSigners: allowedSigners, Principal: principal}
+		default:
+			return true, errors.New("unknown verification channel")
+		}
+	}
 	if command == "verify" && !req.Published {
 		return true, errors.New("verify requires --published; local candidate uses candidate")
 	}
@@ -110,7 +176,7 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 	// Freeze once before resolving a prospective version and loading policy
 	// from the default source ref. A moving HEAD must not mix inputs from
 	// different commits during evidence acquisition or consumption.
-	if command == "prefetch" || command == "candidate" {
+	if command == "prefetch" || command == "candidate" || command == "tidy" || (command == "qualify" && !req.Published) {
 		requested := *ref
 		if requested == "" {
 			requested = "HEAD"
@@ -126,7 +192,7 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 		switch {
 		case command == "verify" && tag != "":
 			pRef = "refs/tags/" + tag
-		case command == "verify" && req.Published:
+		case (command == "verify" || command == "qualify") && req.Published:
 			pRef = "refs/tags/" + *ver
 		case *ref != "":
 			pRef = *ref
@@ -142,8 +208,28 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 	defer cancel()
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
+	if command == "qualify" {
+		req.Ref, req.Version, req.GoBinary, req.Targets = *ref, *ver, *goBinary, targets
+		req.PolicyBlob = meta.Blob
+		report, e := consumer.Qualify(ctx, *repo, raw, consumer.QualifyRequest{Request: req, PolicyBlob: meta.Blob, SourceMode: sourceMode})
+		if e != nil {
+			return true, e
+		}
+		return true, enc.Encode(report)
+	}
+	if command == "tidy" {
+		req.Ref, req.Version, req.GoBinary, req.Targets = *ref, *ver, *goBinary, targets
+		req.Formal = true
+		req.PolicyBlob = meta.Blob
+		report, e := consumer.CheckTidy(ctx, *repo, raw, req)
+		if e != nil {
+			return true, e
+		}
+		return true, enc.Encode(report)
+	}
 	if command == "prefetch" {
 		pre.Ref, pre.GoBinary, pre.Targets = *ref, *goBinary, targets
+		pre.PolicyBlob = meta.Blob
 		if pre.EvidenceOut != "" {
 			pre.Version, err = plan.ResolveVersion(*repo, *ref, raw, *ver)
 			if err != nil {
@@ -167,6 +253,13 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 		api.Ref, api.Version, api.GoBinary, api.Targets = *ref, *ver, *goBinary, targets
 		report, e := apicheck.Run(ctx, *repo, raw, api)
 		report.PolicyBlob = meta.Blob
+		if reviewedReport != "" {
+			reviewed, err := readRegularEvidence(reviewedReport)
+			if err != nil {
+				return true, err
+			}
+			report, e = apicheck.AcceptReview(report, e, reviewed, reviewedDigest)
+		}
 		if len(report.Results) > 0 || e == nil {
 			if encode := enc.Encode(report); encode != nil {
 				return true, encode
@@ -193,34 +286,43 @@ func runQualification(command string, args []string, out, diag io.Writer) (bool,
 		}
 	}
 	if evidenceFile != "" {
-		info, e := os.Lstat(evidenceFile)
-		if e != nil || !info.Mode().IsRegular() || info.Size() > 4<<20 {
-			return true, errors.New("evidence must be a regular file of at most 4 MiB")
-		}
-		f, e := os.Open(evidenceFile)
-		if e != nil {
-			return true, e
-		}
-		defer f.Close()
-		opened, e := f.Stat()
-		if e != nil || !os.SameFile(info, opened) {
-			return true, errors.New("evidence file changed while opening")
-		}
-		req.Evidence, err = io.ReadAll(io.LimitReader(f, (4<<20)+1))
+		req.Evidence, err = readRegularEvidence(evidenceFile)
 		if err != nil {
 			return true, err
 		}
-		if len(req.Evidence) == 0 || len(req.Evidence) > 4<<20 {
-			return true, errors.New("invalid evidence file size")
-		}
 	}
 	req.Ref, req.Version, req.GoBinary, req.Targets = *ref, version, *goBinary, targets
+	req.PolicyBlob = meta.Blob
 	report, e := consumer.Run(ctx, *repo, raw, req)
 	if e != nil {
 		return true, e
 	}
 	report.PolicyBlob = meta.Blob
 	return true, enc.Encode(report)
+}
+
+func readRegularEvidence(name string) ([]byte, error) {
+	info, err := os.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 4<<20 {
+		return nil, errors.New("evidence must be a regular file of at most 4 MiB")
+	}
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return nil, errors.New("evidence file changed while opening")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, (4<<20)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 || len(data) > 4<<20 {
+		return nil, errors.New("invalid evidence file size")
+	}
+	return data, nil
 }
 
 func runFrontend(args []string, out, diag io.Writer) error {
@@ -234,6 +336,7 @@ func runFrontend(args []string, out, diag io.Writer) error {
 	policy := fs.String("policy", "", "reviewed frontend policy")
 	name := fs.String("package", "", "package name")
 	artifact := fs.String("artifact", "", "local tarball or dynamic asset directory")
+	integrity := fs.String("integrity", "", "independently trusted SHA-256 or npm tarball sha512 SRI")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -244,8 +347,8 @@ func runFrontend(args []string, out, diag io.Writer) error {
 	enc.SetIndent("", "  ")
 	switch args[0] {
 	case "plan":
-		if *name != "" || *artifact != "" {
-			return errors.New("frontend plan does not accept --package or --artifact")
+		if *name != "" || *artifact != "" || *integrity != "" {
+			return errors.New("frontend plan does not accept --package, --artifact or --integrity")
 		}
 		r, e := frontend.Plan(*repo, *ref, *policy)
 		if e != nil {
@@ -261,11 +364,21 @@ func runFrontend(args []string, out, diag io.Writer) error {
 			if e != nil {
 				return e
 			}
+			if *integrity != "" {
+				if e = r.CheckIntegrity(*integrity); e != nil {
+					return e
+				}
+			}
 			return enc.Encode(r)
 		}
 		r, e := frontend.Dynamic(*repo, *ref, *policy, *name, *artifact)
 		if e != nil {
 			return e
+		}
+		if *integrity != "" {
+			if e = r.CheckIntegrity(*integrity); e != nil {
+				return e
+			}
 		}
 		return enc.Encode(r)
 	default:

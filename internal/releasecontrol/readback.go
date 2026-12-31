@@ -1,10 +1,8 @@
 package releasecontrol
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -112,6 +110,7 @@ func smallFile(name string, limit int64) ([]byte, error) {
 }
 
 type releaseInfo struct {
+	ID         *int64  `json:"id"`
 	Name       *string `json:"name"`
 	Tag        *string `json:"tag_name"`
 	Prerelease *bool   `json:"prerelease"`
@@ -119,32 +118,16 @@ type releaseInfo struct {
 	Body       *string `json:"body"`
 }
 
-func checkRelease(client *http.Client, url, tag, title, version, digest string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-	defer cancel()
-	req, e := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if e != nil {
-		return "unknown"
+func defaultReleaseTitle(tag, role string) string {
+	title := path.Base(tag)
+	if role == "cli" {
+		title += " (CLI)"
 	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	resp, e := client.Do(req)
-	if e != nil {
-		return "unknown"
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		return "no_public_release_visible"
-	}
-	if resp.StatusCode != 200 {
-		return "unknown"
-	}
-	body, e := io.ReadAll(io.LimitReader(resp.Body, (2<<20)+1))
-	if e != nil || len(body) > 2<<20 {
-		return "unknown"
-	}
-	var info releaseInfo
-	dec := json.NewDecoder(bytes.NewReader(body))
-	if dec.Decode(&info) != nil || dec.Decode(new(any)) != io.EOF || info.Tag == nil || info.Name == nil || info.Prerelease == nil || info.Draft == nil || info.Body == nil {
+	return title
+}
+
+func metadataStatus(info releaseInfo, tag, title, version, digest string) string {
+	if info.ID == nil || *info.ID <= 0 || info.Tag == nil || info.Name == nil || info.Prerelease == nil || info.Draft == nil || info.Body == nil {
 		return "unknown"
 	}
 	if *info.Tag != tag || *info.Name != title || *info.Prerelease != (semver.Prerelease(version) != "") || *info.Draft {
@@ -157,4 +140,17 @@ func checkRelease(client *http.Client, url, tag, title, version, digest string) 
 		return "notes_conflict"
 	}
 	return "metadata_and_notes_match"
+}
+
+func checkRelease(client *http.Client, url, tag, title, version, digest string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	var info releaseInfo
+	if err := readGitHubURL(ctx, client, url, &info); err != nil {
+		if errors.Is(err, errNotFound) {
+			return "no_public_release_visible"
+		}
+		return "unknown"
+	}
+	return metadataStatus(info, tag, title, version, digest)
 }

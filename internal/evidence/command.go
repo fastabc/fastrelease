@@ -16,6 +16,10 @@ import (
 // Run is offline unless --github explicitly asks for read-only GitHub metadata.
 // It never executes consumer-controlled workflow code.
 func Run(args []string, out io.Writer) error {
+	collect := len(args) > 0 && args[0] == "collect"
+	if collect {
+		args = args[1:]
+	}
 	fs := flag.NewFlagSet("ci-evidence", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	pf := fs.String("policy", "", "trusted policy JSON")
@@ -24,13 +28,25 @@ func Run(args []string, out io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *pf == "" || *bf == "" || len(fs.Args()) > 0 {
+	if *pf == "" || (!collect && *bf == "") || len(fs.Args()) > 0 {
 		return errors.New("usage: ci-evidence --policy FILE --evidence FILE [--github]")
 	}
 	var p Policy
 	var b Bundle
 	if err := readJSON(*pf, &p); err != nil {
 		return fmt.Errorf("policy: %w", err)
+	}
+	if collect {
+		if !*live || *bf != "" {
+			return errors.New("usage: ci-evidence collect --policy FILE --github")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		bundle, err := collectGitHub(ctx, p, ghGet)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(bundle)
 	}
 	if err := readJSON(*bf, &b); err != nil {
 		return fmt.Errorf("evidence: %w", err)
@@ -110,7 +126,7 @@ func walk(d *json.Decoder, depth int) error {
 				return e
 			}
 			s, ok := t.(string)
-			if !ok || s == "" || strings.Trim(s, "abcdefghijklmnopqrstuvwxyz_") != "" || seen[s] {
+			if !ok || s == "" || strings.Trim(s, "abcdefghijklmnopqrstuvwxyz_0123456789") != "" || seen[s] {
 				return fmt.Errorf("invalid or repeated JSON field %q", s)
 			}
 			seen[s] = true

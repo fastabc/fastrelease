@@ -24,10 +24,12 @@ import (
 // dependencies discovered from frozen Git commits only. Never touches the
 // source worktree or downloads unpublished same-repository modules.
 type PrefetchRequest struct {
-	Ref, Base, GoBinary  string
-	Version, EvidenceOut string
-	Targets              []string
-	MatchGo, Network     bool
+	PolicyBlob                string
+	Published, Staged, Formal bool
+	Ref, Base, GoBinary       string
+	Version, EvidenceOut      string
+	Targets                   []string
+	MatchGo, Network          bool
 }
 
 type PrefetchReport struct {
@@ -50,6 +52,9 @@ func Prefetch(ctx context.Context, repo string, raw []byte, req PrefetchRequest)
 	if !req.Network {
 		return out, errors.New("prefetch requires explicit --network opt-in")
 	}
+	if req.Published && (req.Staged || req.Ref != "" || req.Version == "") {
+		return out, errors.New("published prefetch requires exact version and excludes staged candidate ref")
+	}
 	if req.MatchGo && len(req.Targets) > 0 {
 		return out, errors.New("--match-go cannot be combined with --target")
 	}
@@ -71,12 +76,12 @@ func Prefetch(ctx context.Context, repo string, raw []byte, req PrefetchRequest)
 		return out, err
 	}
 	ref := req.Ref
-	if ref == "" {
+	if ref == "" && !req.Published {
 		ref = "HEAD"
 	}
 	targets := slices.Clone(req.Targets)
 	if req.MatchGo {
-		targets, err = s.matchGoSDKs(ctx, repo, ref, raw)
+		targets, err = s.matchGoSelection(ctx, repo, raw, ref, req.Version, req.Published, req.Staged)
 		if err != nil {
 			return out, err
 		}
@@ -91,9 +96,15 @@ func Prefetch(ctx context.Context, repo string, raw []byte, req PrefetchRequest)
 	if len(targets) == 0 {
 		return out, errors.New("no Go SDK targets to prefetch")
 	}
-	checked, err := plan.Check(repo, raw, plan.Request{Ref: ref, Version: req.Version, Targets: targets})
+	checked, err := plan.Check(repo, raw, plan.Request{Ref: ref, Version: req.Version, Targets: targets, Published: req.Published, Staged: req.Staged, Strict: req.Formal && !req.Published})
 	if err != nil {
 		return out, err
+	}
+	checked.PolicyBlob = req.PolicyBlob
+	if req.Formal && !req.Published && !req.Staged {
+		if err = assertUntaggedCandidates(repo, checked); err != nil {
+			return out, err
+		}
 	}
 	type prefetchPlan struct {
 		report          plan.Report
@@ -239,6 +250,7 @@ func Prefetch(ctx context.Context, repo string, raw []byte, req PrefetchRequest)
 		Scope:          "external-module-cache-prefetch",
 		Commit:         checked.Commit,
 		PolicySHA256:   checked.PolicySHA256,
+		PolicyBlob:     req.PolicyBlob,
 		Go:             gov,
 		Targets:        checked.Targets,
 		BaseVersion:    baseVer,

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	goversion "go/version"
 	"maps"
 	"os"
 	"os/exec"
@@ -21,12 +22,8 @@ import (
 	"github.com/fastabc/fastrelease/internal/consumer"
 	"github.com/fastabc/fastrelease/internal/inventory"
 	"github.com/fastabc/fastrelease/internal/plan"
-	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/semver"
 )
-
-const ToolVersion = "v0.0.0-20260908205506-85c1c2202aba"
-const toolModule = "golang.org/x/exp"
 
 const (
 	StatusChecked        = "checked"
@@ -56,16 +53,26 @@ type Result struct {
 	Compatible       bool   `json:"compatible"`
 }
 
+// ErrCompatibility is returned only after every requested comparison has
+// completed and a semantic API compatibility gate was rejected.
+var ErrCompatibility = errors.New("API compatibility gate rejected changes; review module report (patch releases cannot add API; breaking changes require a separate reviewed migration)")
+
 type Report struct {
-	Scope      string   `json:"scope"`
-	Tool       string   `json:"tool"`
-	GOOS       string   `json:"goos"`
-	GOARCH     string   `json:"goarch"`
-	CGO        bool     `json:"cgo"`
-	PolicyBlob string   `json:"policy_blob,omitempty"`
-	Base       string   `json:"base_version"`
-	Version    string   `json:"candidate_version"`
-	Results    []Result `json:"results"`
+	PolicySHA256           string   `json:"policy_sha256"`
+	BasePolicySHA256       string   `json:"base_policy_sha256"`
+	CandidateClosureSHA256 string   `json:"candidate_closure_sha256"`
+	BaselineClosureSHA256  string   `json:"baseline_closure_sha256"`
+	Go                     string   `json:"go"`
+	ReviewedSHA256         string   `json:"reviewed_report_sha256,omitempty"`
+	Scope                  string   `json:"scope"`
+	Tool                   string   `json:"tool"`
+	GOOS                   string   `json:"goos"`
+	GOARCH                 string   `json:"goarch"`
+	CGO                    bool     `json:"cgo"`
+	PolicyBlob             string   `json:"policy_blob,omitempty"`
+	Base                   string   `json:"base_version"`
+	Version                string   `json:"candidate_version"`
+	Results                []Result `json:"results"`
 }
 
 type workKind int
@@ -178,6 +185,16 @@ func Run(ctx context.Context, repo string, raw []byte, req Request) (Report, err
 		AllowNewTargets:       true,
 		AllowExtraPolicyRoles: allowExtraBaseRoles,
 	})
+	if e != nil {
+		return out, e
+	}
+	out.PolicySHA256 = candidate.PolicySHA256
+	out.BasePolicySHA256 = baseline.PolicySHA256
+	out.CandidateClosureSHA256, e = closureFingerprint(candidate)
+	if e != nil {
+		return out, e
+	}
+	out.BaselineClosureSHA256, e = closureFingerprint(baseline)
 	if e != nil {
 		return out, e
 	}
@@ -474,10 +491,10 @@ func Run(ctx context.Context, repo string, raw []byte, req Request) (Report, err
 	}
 
 	if len(active) == 0 {
+		out.Go = "not-executed"
 		out.Results = results
 		return out, nil
 	}
-
 	tmp, e := os.MkdirTemp("", "fastrelease-api-")
 	if e != nil {
 		return out, e
@@ -496,6 +513,14 @@ func Run(ctx context.Context, repo string, raw []byte, req Request) (Report, err
 		return out, e
 	}
 	env := apiEnv(goBin, tmp)
+	gov, e := runTool(ctx, goBin, tmp, env, "env", "GOVERSION")
+	if e != nil {
+		return out, e
+	}
+	out.Go = strings.TrimSpace(gov)
+	if !goversion.IsValid(out.Go) {
+		return out, errors.New("cannot determine exact API comparison Go toolchain")
+	}
 	tool, e := prepareTool(ctx, goBin, req.APIDiff, tmp, env, req.ToolNetwork)
 	if e != nil {
 		return out, e
@@ -640,137 +665,9 @@ func Run(ctx context.Context, repo string, raw []byte, req Request) (Report, err
 	failed := len(incompat) > 0
 	out.Results = results
 	if failed {
-		return out, errors.New("API compatibility gate rejected changes; review module report (patch releases cannot add API; breaking changes require a separate reviewed migration)")
+		return out, ErrCompatibility
 	}
 	return out, nil
-}
-
-func executeItem(ctx context.Context, tool, tmp string, env []string, it workItem, baseRoot, candRoot string) (Result, error) {
-	newFile := filepath.Join(tmp, fmt.Sprintf("%d-candidate.api", it.index))
-	if _, err := runTool(ctx, tool, filepath.Join(candRoot, filepath.FromSlash(it.dir)), env, "-m", "-w", newFile, it.modPath); err != nil {
-		return Result{}, fmt.Errorf("%s: candidate API load failed: %w", it.dir, err)
-	}
-	if it.kind == workNew {
-		return Result{
-			Dir:              it.dir,
-			Module:           it.modPath,
-			Candidate:        it.candEv.Commit,
-			CandidateVersion: it.candidateVersion,
-			Status:           StatusNew,
-			Compatible:       true,
-		}, nil
-	}
-	oldFile := filepath.Join(tmp, fmt.Sprintf("%d-base.api", it.index))
-	if _, err := runTool(ctx, tool, filepath.Join(baseRoot, filepath.FromSlash(it.dir)), env, "-m", "-w", oldFile, it.modPath); err != nil {
-		return Result{}, fmt.Errorf("%s: base API load failed: %w", it.dir, err)
-	}
-	changes, err := runTool(ctx, tool, tmp, env, "-m", oldFile, newFile)
-	if err != nil {
-		return Result{}, err
-	}
-	incompatible, err := runTool(ctx, tool, tmp, env, "-m", "-incompatible", oldFile, newFile)
-	if err != nil {
-		return Result{}, err
-	}
-	ok := acceptable(it.baseVersion, it.candidateVersion, changes, incompatible)
-	return Result{
-		Dir:              it.dir,
-		Module:           it.modPath,
-		Baseline:         it.baseEv.Commit,
-		Candidate:        it.candEv.Commit,
-		BaseVersion:      it.baseVersion,
-		CandidateVersion: it.candidateVersion,
-		Status:           StatusChecked,
-		Changes:          strings.TrimSpace(changes),
-		Compatible:       ok,
-	}, nil
-}
-
-func partitionModuleFiles(s inventory.Snapshot) (full, src map[string]map[string]string) {
-	full = map[string]map[string]string{}
-	src = map[string]map[string]string{}
-	nested := make([]string, 0, len(s.Modules))
-	for _, m := range s.Modules {
-		full[m.Dir] = map[string]string{}
-		src[m.Dir] = map[string]string{}
-		if m.Dir != "." {
-			nested = append(nested, m.Dir)
-		}
-	}
-	// Longest prefix first so nested sub-modules claim their own files before parents.
-	slices.SortFunc(nested, func(a, b string) int {
-		if len(a) != len(b) {
-			return len(b) - len(a)
-		}
-		return strings.Compare(a, b)
-	})
-	for name, oid := range s.Files {
-		owner := "."
-		rel := name
-		for _, mDir := range nested {
-			if rest, ok := strings.CutPrefix(name, mDir+"/"); ok {
-				owner = mDir
-				rel = rest
-				break
-			}
-		}
-		isBuildSrc := (strings.HasSuffix(rel, ".go") && !strings.HasSuffix(rel, "_test.go")) || strings.HasSuffix(rel, ".s")
-		isManifest := rel == "go.mod" || rel == "go.sum"
-		if isBuildSrc {
-			src[owner][rel] = oid
-			full[owner][rel] = oid
-		} else if isManifest {
-			full[owner][rel] = oid
-		}
-	}
-	return full, src
-}
-
-func sameKeys(a, b map[string]string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k := range a {
-		if _, ok := b[k]; !ok {
-			return false
-		}
-	}
-	return true
-}
-
-func rewriteSameRepoReplaces(modDir string, depDirs map[string]string) error {
-	modPath := filepath.Join(modDir, "go.mod")
-	raw, err := os.ReadFile(modPath)
-	if err != nil {
-		return err
-	}
-	mf, err := modfile.Parse("go.mod", raw, nil)
-	if err != nil {
-		return err
-	}
-	for _, r := range slices.Clone(mf.Replace) {
-		if _, ok := depDirs[r.Old.Path]; ok {
-			if err := mf.DropReplace(r.Old.Path, r.Old.Version); err != nil {
-				return err
-			}
-		}
-	}
-	paths := make([]string, 0, len(depDirs))
-	for p := range depDirs {
-		paths = append(paths, p)
-	}
-	slices.Sort(paths)
-	for _, p := range paths {
-		if err := mf.AddReplace(p, "", filepath.ToSlash(depDirs[p]), ""); err != nil {
-			return err
-		}
-	}
-	mf.Cleanup()
-	formatted, err := mf.Format()
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(modPath, formatted, 0600)
 }
 
 func acceptable(base, candidate, changes, incompatible string) bool {
@@ -799,80 +696,4 @@ func nextAPIVersion(base, mode string) (string, error) {
 		return fmt.Sprintf("v%d.%d.0-rc.1", maj, min+1), nil
 	}
 	return fmt.Sprintf("v%d.%d.%d-rc.1", maj, min, patch+1), nil
-}
-
-// Only the trusted existing dependency cache is consulted. No external Go
-// request, automatic toolchain download or worktree modification is allowed.
-func apiEnv(goBin, tmp string) []string {
-	drop := map[string]bool{"GOENV": true, "GOWORK": true, "GOTOOLCHAIN": true, "GOPROXY": true, "GOPRIVATE": true, "GONOPROXY": true, "GONOSUMDB": true, "GOSUMDB": true, "GOINSECURE": true, "GOFLAGS": true, "GOROOT": true, "GOOS": true, "GOARCH": true, "CGO_ENABLED": true, "GOBIN": true, "PATH": true}
-	env := []string{}
-	for _, v := range os.Environ() {
-		name, _, _ := strings.Cut(v, "=")
-		if !drop[strings.ToUpper(name)] {
-			env = append(env, v)
-		}
-	}
-	env = append(env, "GOENV=off", "GOWORK=off", "GOTOOLCHAIN=local", "GOPROXY=off", "GOPRIVATE=", "GONOPROXY=none", "GONOSUMDB=none", "GOINSECURE=none", "GOSUMDB=sum.golang.org http://127.0.0.1:0", "GOFLAGS=-mod=readonly", "GOOS="+runtime.GOOS, "GOARCH="+runtime.GOARCH, "CGO_ENABLED=0", "GOBIN="+tmp, "PATH="+filepath.Dir(goBin)+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return env
-}
-
-func prepareTool(ctx context.Context, goBin, existing, tmp string, env []string, network bool) (string, error) {
-	tool := existing
-	if tool == "" {
-		installEnv := slices.Clone(env)
-		if network {
-			installEnv = slices.DeleteFunc(installEnv, func(v string) bool { return strings.HasPrefix(v, "GOPROXY=") || strings.HasPrefix(v, "GOSUMDB=") })
-			installEnv = append(installEnv, "GOPROXY=https://proxy.golang.org", "GOSUMDB=sum.golang.org")
-		}
-		if _, e := runTool(ctx, goBin, tmp, installEnv, "install", toolModule+"/cmd/apidiff@"+ToolVersion); e != nil {
-			return "", fmt.Errorf("pinned apidiff requires Go 1.26+ and cached tool dependencies (or --tool-network for the pinned public tool only): %w", e)
-		}
-		tool = filepath.Join(tmp, "apidiff")
-		if runtime.GOOS == "windows" {
-			tool += ".exe"
-		}
-	} else {
-		var e error
-		tool, e = filepath.Abs(tool)
-		if e != nil {
-			return "", e
-		}
-	}
-	meta, e := runTool(ctx, goBin, tmp, env, "version", "-m", tool)
-	if e != nil {
-		return "", e
-	}
-	var pathOK, versionOK bool
-	for _, line := range strings.Split(meta, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 2 && fields[0] == "path" && fields[1] == toolModule+"/cmd/apidiff" {
-			pathOK = true
-		}
-		if len(fields) >= 3 && fields[0] == "mod" && fields[1] == toolModule && fields[2] == ToolVersion {
-			versionOK = true
-		}
-	}
-	if !pathOK || !versionOK {
-		return "", errors.New("apidiff binary does not match the pinned tool module version")
-	}
-	return tool, nil
-}
-
-func runTool(ctx context.Context, exe, dir string, env []string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, exe, args...)
-	cmd.Dir = dir
-	cmd.Env = env
-	result, e := cmd.Output()
-	if e != nil {
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
-		// Go can print local replacement paths, private module paths, or other
-		// sensitive diagnostics. Do not expose raw stderr in the public report.
-		return "", fmt.Errorf("command %s failed: %w", filepath.Base(exe), e)
-	}
-	if len(result) > 4<<20 {
-		return "", errors.New("API report exceeds 4 MiB")
-	}
-	return string(result), nil
 }

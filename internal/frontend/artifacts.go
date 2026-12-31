@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,17 +21,20 @@ import (
 )
 
 type Artifact struct {
-	Commit       string            `json:"source_commit"`
-	PolicySHA256 string            `json:"policy_sha256"`
-	Name         string            `json:"package"`
-	Version      string            `json:"version"`
-	Kind         string            `json:"kind"`
-	SHA256       string            `json:"sha256"`
-	FileCount    int               `json:"file_count"`
-	Files        map[string]string `json:"file_sha256,omitempty"`
-	HostAPI      int               `json:"host_api,omitempty"`
-	ReactMajor   int               `json:"react_major,omitempty"`
-	Scope        string            `json:"evidence_scope"`
+	Commit            string            `json:"source_commit"`
+	PolicySHA256      string            `json:"policy_sha256"`
+	Name              string            `json:"package"`
+	Version           string            `json:"version"`
+	Kind              string            `json:"kind"`
+	SHA256            string            `json:"sha256"`
+	Integrity         string            `json:"npm_integrity,omitempty"`
+	ExpectedIntegrity string            `json:"expected_integrity,omitempty"`
+	IntegrityMatched  bool              `json:"integrity_matched,omitempty"`
+	FileCount         int               `json:"file_count"`
+	Files             map[string]string `json:"file_sha256,omitempty"`
+	HostAPI           int               `json:"host_api,omitempty"`
+	ReactMajor        int               `json:"react_major,omitempty"`
+	Scope             string            `json:"evidence_scope"`
 }
 
 func target(repo, ref, policy, name, kind string) (project, manifest, Artifact, error) {
@@ -74,6 +79,8 @@ func Tarball(repo, ref, policyFile, name, filename string) (Artifact, error) {
 		return a, e
 	}
 	a.SHA256 = fmt.Sprintf("%x", sha256.Sum256(raw))
+	h512 := sha512.Sum512(raw)
+	a.Integrity = "sha512-" + base64.StdEncoding.EncodeToString(h512[:])
 	data, e := unzip(raw, maxExpanded)
 	if e != nil {
 		return a, e

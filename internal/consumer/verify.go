@@ -43,13 +43,11 @@ func (s sandbox) online(ctx context.Context, dir string, f frozen, ver string) (
 	if e := write(filepath.Join(work, "go.mod"), []byte("module example.test/origin\n\ngo 1.25.0\n")); e != nil {
 		return artifact{}, e
 	}
-	for i, p := range []string{"https://proxy.golang.org", "direct"} {
+	for i, route := range []string{publicProxyRoute, directRoute} {
 		cache := filepath.Join(work, fmt.Sprintf("cache-%d", i))
-		b, e := s.run(ctx, work, cache, p, "none", true, "mod", "download", "-json", f.mod.Path+"@"+ver)
+		var e error
+		a[i], e = s.downloadArtifact(ctx, work, cache, f.mod.Path, ver, route)
 		if e != nil {
-			return artifact{}, e
-		}
-		if e = json.Unmarshal(b, &a[i]); e != nil {
 			return artifact{}, e
 		}
 	}
@@ -110,6 +108,7 @@ func (s sandbox) verify(ctx context.Context, repo, dir string, source map[string
 		return result, fmt.Errorf("need exact minimum toolchain %s, got %s; select it via --go", plan.Floor(f.mod.Go), gov)
 	}
 	var target artifact
+	var sources []SourceEvidence
 	for _, n := range closure {
 		tracked := ledger{}
 		var sumBlob []byte
@@ -159,11 +158,15 @@ func (s sandbox) verify(ctx context.Context, repo, dir string, source map[string
 			}
 		}
 		var a artifact
-		if req.Published {
+		if req.Published || n.ev.SourceKind == plan.SourcePublished {
 			var ok bool
 			a, ok = pub[n.mod.Path]
 			if !ok {
-				a, e = s.online(ctx, s.dir, n, paths[n.mod.Path])
+				if req.PrivateOrigin != nil {
+					a, e = s.privateArchive(ctx, repo, n, paths[n.mod.Path], *req.PrivateOrigin)
+				} else {
+					a, e = s.online(ctx, s.dir, n, paths[n.mod.Path])
+				}
 				if e != nil {
 					return result, e
 				}
@@ -209,14 +212,30 @@ func (s sandbox) verify(ctx context.Context, repo, dir string, source map[string
 		if e = trusted.add(a.Path, a.Version+"/go.mod", a.GoModSum); e != nil {
 			return result, e
 		}
+		if req.Published || req.Staged || req.Formal || req.TidyOnly {
+			kind := n.ev.SourceKind
+			if req.PrivateOrigin != nil {
+				kind = "private-signed-tag"
+			} else if kind == "" {
+				if req.Published {
+					kind = plan.SourcePublished
+				} else {
+					kind = plan.SourceCandidate
+				}
+			}
+			sources = append(sources, SourceEvidence{Module: n.mod.Path, Version: paths[n.mod.Path], Tag: n.ev.Tag, Commit: n.ev.Commit, SourceKind: kind, Sum: a.Sum, GoModSum: a.GoModSum})
+		}
 		if n.mod.Path == f.mod.Path {
 			target = a
 		}
 	}
 	if !req.Published {
-		if e = s.tidy(ctx, filepath.Join(source[f.ev.Commit], filepath.FromSlash(f.mod.Dir)), filepath.Join(dir, "tidy-cache"), pubURI, f, paths, trusted); e != nil {
+		if e = s.tidy(ctx, filepath.Join(source[f.ev.Commit], filepath.FromSlash(f.mod.Dir)), filepath.Join(dir, "tidy-cache"), pubURI, f, paths, trusted, req.TidyOnly); e != nil {
 			return result, e
 		}
+	}
+	if req.TidyOnly {
+		return TargetResult{Directory: f.mod.Dir, Module: f.mod.Path, Version: paths[f.mod.Path], Commit: f.ev.Commit, Sources: sources, Go: gov, Sum: target.Sum, GoModSum: target.GoModSum, Scope: "frozen-tidy-check"}, nil
 	}
 	if e = mergeExternal(trusted, supplemental.fixture); e != nil {
 		return result, e
@@ -273,6 +292,11 @@ func (s sandbox) verify(ctx context.Context, repo, dir string, source map[string
 	for k, v := range actual {
 		if trusted[k] != v {
 			return result, fmt.Errorf("untracked external checksum %s", k)
+		}
+	}
+	if req.PrivateOrigin != nil {
+		if e = s.verifyPrivateExternal(ctx, pol.Module, actual); e != nil {
+			return result, e
 		}
 	}
 	for k, v := range supplemental.fixture {
@@ -342,7 +366,7 @@ func (s sandbox) verify(ctx context.Context, repo, dir string, source map[string
 	if _, e = run("mod", "verify"); e != nil {
 		return result, e
 	}
-	result = TargetResult{Directory: f.mod.Dir, Module: f.mod.Path, Version: paths[f.mod.Path], Commit: f.ev.Commit, Fixture: f.ev.Fixture, Go: gov, Sum: target.Sum, GoModSum: target.GoModSum}
+	result = TargetResult{Directory: f.mod.Dir, Module: f.mod.Path, Version: paths[f.mod.Path], Commit: f.ev.Commit, Sources: sources, Fixture: f.ev.Fixture, Go: gov, Sum: target.Sum, GoModSum: target.GoModSum}
 	if buildOnly {
 		for _, args := range [][]string{{"build", "-mod=readonly", "./..."}, {"vet", "-mod=readonly", "./..."}} {
 			if _, e = run(args...); e != nil {
