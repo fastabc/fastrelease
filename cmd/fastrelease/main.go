@@ -18,7 +18,7 @@ import (
 	"github.com/fastabc/fastrelease/internal/prospective"
 )
 
-const releaseVersion = "v0.2.0"
+const releaseVersion = "v0.2.1"
 
 const usage = "fastrelease " + releaseVersion + ` (inspection and qualification; publication preview only)
   fastrelease version

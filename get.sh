@@ -77,7 +77,24 @@ fi
 [ "${digest%% *}" = "$pin" ] || die 'archive SHA-256 mismatch'
 
 # Only stream the single expected regular member into our own file; never unpack a tree.
+# Windows ships a ZIP-capable libarchive tar.exe, but Git Bash's PATH may
+# contain GNU tar (which cannot read ZIP), and Info-ZIP is optional.
+windows_tar=''
 if [ "$ext" = zip ]; then
+    system_root=${SYSTEMROOT:-${SystemRoot:-}}
+    if [ -n "$system_root" ] && command -v cygpath >/dev/null 2>&1; then
+        system_tar="$(cygpath -u "$system_root")/System32/tar.exe"
+        if [ -x "$system_tar" ]; then windows_tar=$system_tar; fi
+    fi
+fi
+if [ -n "$windows_tar" ]; then
+    "$windows_tar" -tf "$stage/$archive" "$member" > "$stage/names"
+    awk -v name="$member" '{sub(/\r$/, ""); if ($0!=name) bad=1} END {exit !(NR==1 && !bad)}' "$stage/names" || die 'missing or duplicate executable'
+    "$windows_tar" -tvf "$stage/$archive" "$member" > "$stage/types"
+    awk 'substr($0,1,1)!="-" {bad=1} END {exit !(NR==1 && !bad)}' "$stage/types" || die 'archive executable missing, duplicated or not a regular file'
+    "$windows_tar" -xOf "$stage/$archive" "$member" > "$stage/$exe"
+elif [ "$ext" = zip ]; then
+    command -v unzip >/dev/null 2>&1 || die 'Windows ZIP extraction requires System32/tar.exe or Info-ZIP unzip'
     unzip -Z -1 "$stage/$archive" "$member" > "$stage/names"
     [ "$(grep -Fxc "$member" "$stage/names")" = 1 ] || die 'missing or duplicate executable'
     unzip -Z -l "$stage/$archive" "$member" > "$stage/types"

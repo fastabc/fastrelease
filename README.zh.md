@@ -37,7 +37,7 @@ FastRelease 是面向多模块 Go 与前端仓库的只读命令行工具。它�
 仅创建并操作自带临时仓，不接受外部仓库或远端参数。各项目保留自身发布权限
 和原生测试。
 
-### v0.2.0 通用验收入口
+### v0.2.1 通用验收入口
 
 `modules --format github-matrix` 从冻结清单生成 CI 输入。按模块运行时取
 `{include: .include}`，目录键为 `module`。按 Go 最低版本分组时取
@@ -101,14 +101,14 @@ npm tarball 也支持 sha512 SRI）；未提供时只报告结构和计算摘要
 
 ### 安装方式
 
-以下示例以 v0.2.0 为目标。正式标签和制品发布前，请从本仓源码构建候选二进制；不要填写未发布 Action SHA 或摘要。
+以下示例以 v0.2.1 为目标。正式标签和制品发布前，请从本仓源码构建候选二进制；不要填写未发布 Action SHA 或摘要。
 
 可从 GitHub Releases 下载对应平台的预编译归档并用 `SHA256SUMS` 核验
 （覆盖 `darwin`、`linux`、`windows` 的 `amd64` 与 `arm64`），也可使用
 Go 1.25.0+ 从源码安装：
 
 ```sh
-GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.2.0
+GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.2.1
 ```
 
 **CI 固定版本安装（无需 Go 或 sudo）。** 通过 `get.sh` 或根目录复合 Action
@@ -117,7 +117,7 @@ GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastr
 
 ```sh
 set -e
-FASTRELEASE=$(sh ./get.sh --version v0.2.0 \
+FASTRELEASE=$(sh ./get.sh --version v0.2.1 \
   --sha256 <LINUX_AMD64_ARCHIVE_SHA256> \
   --bin-dir "$HOME/.local/bin")
 "$FASTRELEASE" version
@@ -126,16 +126,16 @@ FASTRELEASE=$(sh ./get.sh --version v0.2.0 \
 将**对应运行器 OS/CPU 的归档 SHA-256** 审核后写入消费者仓库。安装器同时检查
 发布清单及实际归档，运行版本自检成功后才原子替换可执行文件。成功时标准输出
 只有绝对路径。Linux/macOS 需要 `sh`、`curl`、`tar` 和 `sha256sum` 或
-`shasum`；Windows 需要 Git Bash 等 POSIX shell 和 Info-ZIP `unzip`。
+`shasum`；Windows 需要 Git Bash 等 POSIX shell，优先使用系统自带支持 ZIP 的 `System32/tar.exe`，无系统 tar 时使用 Info-ZIP `unzip`。
 
 GitHub Actions 使用以下配置，将 Action 引用固定到**该发布标签对应的已审核
 完整提交 SHA**，并填写对应运行器平台的归档摘要。后续步骤通过 `FASTRELEASE`
 或 `path` 输出获取路径，不改 PATH、不授予发布权限：
 
 ```yaml
-- uses: fastabc/fastrelease@<FULL_COMMIT_SHA> # v0.2.0
+- uses: fastabc/fastrelease@<FULL_COMMIT_SHA> # v0.2.1
   with:
-    version: v0.2.0
+    version: v0.2.1
     sha256: <LINUX_AMD64_ARCHIVE_SHA256> # Linux amd64
 - run: '"$FASTRELEASE" version'
 ```
@@ -288,11 +288,11 @@ SDK 的生产 `go.sum` 已完整时，独立消费者因 MVS 仍可能需要额�
 # 私有临时目录，证据文件必须尚不存在。
 EVIDENCE_DIR=$(mktemp -d)
 ./fastrelease prefetch --repo "$REPO" --policy-path tools/release-policy.json \
-  --version v0.2.0-candidate.0 --network --match-go \
+  --version v0.2.1-candidate.0 --network --match-go \
   --evidence-out "$EVIDENCE_DIR/graph.json" > "$EVIDENCE_DIR/report.json"
 # 从可信的 prefetch 报告取得 evidence_sha256，两步骤 Go/目标参数一致。
 ./fastrelease candidate --repo "$REPO" --policy-path tools/release-policy.json \
-  --version v0.2.0-candidate.0 --match-go --trust-fixtures \
+  --version v0.2.1-candidate.0 --match-go --trust-fixtures \
   --evidence "$EVIDENCE_DIR/graph.json" --evidence-sha256 "$REVIEWED_EVIDENCE_SHA256"
 ```
 
@@ -305,7 +305,7 @@ EVIDENCE_DIR=$(mktemp -d)
 摘要需要由可信步骤独立提供，不能仅凭证据文件自身得出的摘要建立信任。
 建议在同一 CI 私有任务传递文件及摘要，跨任务传递时应额外认证制品。证据不会覆盖已跟踪校验和、放行私有依赖、
 提供同仓校验和、放宽 tidy 完整性或证明发布。原候选不提供证据时仍保持原有严格行为。同提交版本真正发布后，可使用
-`prefetch --ref refs/tags/v0.2.0 --version v0.2.0 ...` 获取绑定冻结根标签
+`prefetch --ref refs/tags/v0.2.1 --version v0.2.1 ...` 获取绑定冻结根标签
 的证据，再将同一证据及可信摘要选择性传给 `verify --published --network`。
 真实标签、公开代理/SumDB 和独立 Git 来源验证仍必需；提交或依赖闭包不匹配
 （包括不同提交分段发布的标签集合）时拒绝使用该证据。
@@ -314,7 +314,7 @@ EVIDENCE_DIR=$(mktemp -d)
 
 ```sh
 ./fastrelease prepare-checksums --repo "$REPO" \
-  --policy-path tools/release-policy.json --version v0.2.0
+  --policy-path tools/release-policy.json --version v0.2.1
 ```
 
 只读报告按依赖顺序计算规范 VCS 模块归档的预期校验和，必要时考虑上游模块

@@ -39,7 +39,7 @@ implemented for real releases. The isolated `rehearse --apply-local-fixture`
 command accepts no external repo or remote and creates only disposable fixtures.
 Keep each project's native release gates in place.
 
-### v0.2.0 qualification entry points
+### v0.2.1 qualification entry points
 
 Use `modules --format github-matrix` to freeze CI inputs. Pass either
 `{include: .include}` (one job per module, key `module`) or
@@ -116,14 +116,14 @@ digest they only prove structure and report a computed digest.
 
 ### Installation
 
-These examples target v0.2.0. Before its tag and archives are published, build the candidate from this checkout; never substitute unpublished Action IDs or archive digests.
+These examples target v0.2.1. Before its tag and archives are published, build the candidate from this checkout; never substitute unpublished Action IDs or archive digests.
 
 Download a prebuilt archive and verify `SHA256SUMS` from GitHub Releases
 (`darwin`, `linux`, and `windows` for `amd64` and `arm64`), or install from
 source with Go 1.25.0 or later:
 
 ```sh
-GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.2.0
+GOWORK=off GOTOOLCHAIN=local go install github.com/fastabc/fastrelease/cmd/fastrelease@v0.2.1
 ```
 
 **Pinned CI install (no Go or sudo).** Use `get.sh` or the root composite
@@ -133,7 +133,7 @@ including its parents, not a shared writable directory:
 
 ```sh
 set -e
-FASTRELEASE=$(sh ./get.sh --version v0.2.0 \
+FASTRELEASE=$(sh ./get.sh --version v0.2.1 \
   --sha256 <LINUX_AMD64_ARCHIVE_SHA256> \
   --bin-dir "$HOME/.local/bin")
 "$FASTRELEASE" version
@@ -143,7 +143,7 @@ Keep the reviewed **archive digest for the runner's OS/CPU** in the consumer rep
 The installer checks both the published manifest and archive bytes before running
 a version check and atomically replacing the executable. Its only success output
 is the absolute path. Linux/macOS need `sh`, `curl`, `tar`, and `sha256sum` or
-`shasum`; Windows uses a POSIX shell such as Git Bash and Info-ZIP `unzip`.
+`shasum`; Windows uses Git Bash (or another supported POSIX shell) and the native ZIP-capable `System32/tar.exe`, falling back to Info-ZIP `unzip` if the system tar is unavailable.
 
 For GitHub Actions, pin the action reference to the **full reviewed commit SHA**
 of the release tag and supply the independently reviewed digest of the runner's
@@ -151,9 +151,9 @@ archive. This sets `FASTRELEASE` for later steps and exposes a `path` output;
 it does not change PATH or grant permissions.
 
 ```yaml
-- uses: fastabc/fastrelease@<FULL_COMMIT_SHA> # v0.2.0
+- uses: fastabc/fastrelease@<FULL_COMMIT_SHA> # v0.2.1
   with:
-    version: v0.2.0
+    version: v0.2.1
     sha256: <LINUX_AMD64_ARCHIVE_SHA256> # Linux amd64
 - run: '"$FASTRELEASE" version'
 ```
@@ -323,12 +323,12 @@ candidate with the same version, commit, policy, targets and Go toolchain:
 # The directory must be private and the evidence file must not already exist.
 EVIDENCE_DIR=$(mktemp -d)
 ./fastrelease prefetch --repo "$REPO" --policy-path tools/release-policy.json \
-  --version v0.2.0-candidate.0 --network --match-go \
+  --version v0.2.1-candidate.0 --network --match-go \
   --evidence-out "$EVIDENCE_DIR/graph.json" > "$EVIDENCE_DIR/report.json"
 # Copy evidence_sha256 from the trusted prefetch report, not from an untrusted
 # evidence file. Use the same explicit Go binary/target flags in both steps.
 ./fastrelease candidate --repo "$REPO" --policy-path tools/release-policy.json \
-  --version v0.2.0-candidate.0 --match-go --trust-fixtures \
+  --version v0.2.1-candidate.0 --match-go --trust-fixtures \
   --evidence "$EVIDENCE_DIR/graph.json" --evidence-sha256 "$REVIEWED_EVIDENCE_SHA256"
 ```
 
@@ -351,7 +351,7 @@ tracked checksums, authorize a private dependency, provide any same-repository
 checksum, waive tidy integrity, or qualify a public release. The original
 candidate without evidence remains strict. For an exact same-commit published
 cohort, acquire evidence against its frozen root tag (`prefetch --ref
-refs/tags/v0.2.0 --version v0.2.0 ...`), then optionally pass the same evidence
+refs/tags/v0.2.1 --version v0.2.1 ...`), then optionally pass the same evidence
 and trusted digest to `verify --published --network`. The normal public tag,
 proxy/SumDB and independent direct-origin verification are still mandatory;
 evidence bound to a different commit/closure, including staged tag cohorts
@@ -362,7 +362,7 @@ coordinated, not-yet-tagged version, use:
 
 ```sh
 ./fastrelease prepare-checksums --repo "$REPO" \
-  --policy-path tools/release-policy.json --version v0.2.0
+  --policy-path tools/release-policy.json --version v0.2.1
 ```
 
 The read-only report uses expected canonical VCS module archives in dependency

@@ -1,5 +1,12 @@
 # Changelog
 
+## [v0.2.1] - 2026-12-31
+
+### Fixed
+
+- Install Windows ZIP archives with the Windows system libarchive `tar.exe` when available, without requiring Info-ZIP in Git Bash. Retain exact archive SHA-256, single regular executable validation, version checks, and staged replacement; fall back to Info-ZIP on systems without native tar.
+- Run the installer against a real Windows executable on a hosted Windows runner, including missing, duplicate, nonregular and tampered archives.
+
 ## [v0.2.0] - 2026-12-31
 
 ### Added

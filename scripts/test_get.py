@@ -2,6 +2,7 @@
 import hashlib
 import io
 import os
+import shutil
 from pathlib import Path
 import stat
 import subprocess
@@ -50,6 +51,8 @@ cp "$MOCK/${1##*/}" "$dest"''')
         p = self.root / f"{stem}.{ext}"
         binary = stem + ("/fastrelease.exe" if osname == "windows" else "/fastrelease")
         name = binary if form != "missing" else stem + "/LICENSE"
+        if form == "child":
+            name = binary + "/child"
         ns = [name] * (2 if form == "duplicate" else 1)
         if ext == "zip":
             with warnings.catch_warnings(), zipfile.ZipFile(p, "w") as archive:
@@ -121,6 +124,29 @@ cp "$MOCK/${1##*/}" "$dest"''')
                 self.artifact("windows","amd64",form=form)
                 self.assertNotEqual(self.install().returncode,0)
                 self.assertFalse((self.root / "ran").exists())
+
+    @unittest.skipUnless(shutil.which("bsdtar"), "native Windows CI covers libarchive when bsdtar is absent")
+    def test_windows_system_tar_without_unzip(self):
+        self.env.update(KERNEL="MINGW64_NT", MACHINE="x86_64")
+        system = self.root / "Windows with spaces"
+        (system / "System32").mkdir(parents=True)
+        (system / "System32" / "tar.exe").symlink_to(shutil.which("bsdtar"))
+        self.env["SYSTEMROOT"] = str(system)
+        self.mock("cygpath", 'test "$1" = -u; printf "%s\\n" "$2"')
+        self.mock("unzip", 'echo "unexpected unzip call" >&2; exit 127')
+        self.artifact("windows", "amd64")
+        got = self.install()
+        dest = self.dst / "fastrelease.exe"
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(got.stdout, str(dest) + "\n")
+        self.assertEqual(dest.read_bytes(), PROG)
+        for form in ("missing", "duplicate", "link", "child"):
+            with self.subTest(form=form):
+                self.artifact("windows", "amd64", form=form)
+                self.assertNotEqual(self.install().returncode, 0)
+                self.assertEqual((self.root / "ran").read_text(), "ran")
+                self.assertEqual(dest.read_bytes(), PROG)
+                self.assertFalse(list(self.dst.glob(".fastrelease.*")))
 
     def test_version_check_preserves_previous_install(self):
         self.artifact()
